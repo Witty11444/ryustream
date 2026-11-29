@@ -54,9 +54,15 @@ Official Kodi Repository for **RyuStream (v3.4.31)** — Ultra-fast 4K Debrid Cl
 
 ---
 
-## 💬 Support & Contact
-* **Thailand Users:** ติดต่อแอดมินผ่าน **LINE ID: `@631llmic`**
-* **Global Users:** Enjoying RyuStream? Support on [Buy Me a Coffee](https://buymeacoffee.com)
+## ☕ Support the Developer
+
+Hi! I'm a retired developer building and maintaining this Kodi video add-on in my free time. If this add-on saves you time and brings you great entertainment, consider buying me a coffee! Your support keeps the updates coming and helps cover my testing costs.
+
+👉 **[☕ Buy Me a Coffee](https://buymeacoffee.com)** — Thank you for your kindness!
+
+* **Thailand Users (ติดต่อแอดมิน):** LINE ID **`@631llmic`**
+
+---
 
 ## ⚠️ Disclaimer
 This repository and its add-ons do not host, store, or distribute any media content. Users are responsible for complying with all applicable laws in their region and the terms of service of any third-party providers used.
