@@ -20,7 +20,7 @@ Official Kodi Repository for **RyuStream (v3.4.31)** — Ultra-fast Debrid Cloud
 1. เปิด **Kodi** ไปที่ **Settings** (รูปเฟือง) ⚙️ → **System** → **Add-ons** และเปิดใช้งาน **Unknown sources**
 2. กลับไปที่ **Settings** ⚙️ → **File Manager** → **Add source** → คลิกที่ `<None>`
 3. พิมพ์ URL ด้านล่างนี้ให้ถูกต้อง (ต้องมี `/` ปิดท้าย) แล้วกด **OK**:
- https://github.io](https://witty11444.github.io/ryustream/
+(https://witty11444.github.io/ryustream/
 4. ตั้งชื่อ Source ในช่องด้านล่างว่า **`ryustream`** แล้วกด **OK**
 5. กลับไปที่หน้าหลักของ Kodi เลือกเมนู **Add-ons** → คลิกไอคอน **กล่องเปิด (Package Installer)** มุมซ้ายบน
 6. เลือก **Install from zip file** → เลือก **`ryustream`** → คลิกไฟล์ **`repository.ryustream-1.1.5.zip`**
