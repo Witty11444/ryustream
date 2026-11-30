@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>RyuStream v3.4.31 - Lightweight Kodi Debrid &amp; Media Hub</title>
+  <title>RyuStream v3.4.33 - Lightweight Kodi Debrid &amp; Media Hub</title>
   <style>
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b111e; color: #e2e8f0; line-height: 1.6; }
     .container { max-width: 860px; margin: 0 auto; padding: 40px 20px; }
@@ -17,19 +17,23 @@
     .card { background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 24px; margin-bottom: 24px; }
     h2 { margin-top: 0; color: #10b981; font-size: 20px; }
     code { background: #1e293b; color: #38bdf8; padding: 3px 8px; border-radius: 6px; font-size: 14px; }
+    ol { padding-left: 20px; }
+    li { margin-bottom: 10px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-top: 16px; }
     .shot { background: #0b111e; border: 1px solid #1f2937; border-radius: 10px; overflow: hidden; }
     .shot img { width: 100%; height: auto; display: block; }
     .shot p { margin: 0; padding: 10px 12px; font-size: 13px; color: #94a3b8; }
     .support-box { background: rgba(251, 191, 36, 0.08); border-left: 4px solid #fbbf24; padding: 16px 20px; border-radius: 8px; margin-bottom: 16px; }
     .support-box h3 { margin: 0 0 8px 0; color: #fbbf24; font-size: 17px; }
+    .support-box p { margin: 0 0 10px 0; color: #e2e8f0; }
     .files a { display: block; color: #38bdf8; text-decoration: none; padding: 6px 0; font-family: monospace; font-size: 15px; }
+    .files a:hover { text-decoration: underline; }
     .footer { color: #64748b; font-size: 13px; margin-top: 32px; border-top: 1px solid #1f2937; padding-top: 16px; }
   </style>
 </head>
 <body>
   <div class="container">
-    <span class="badge">NEW RELEASE: v3.4.31 OFFICIAL</span>
+    <span class="badge">NEW RELEASE: v3.4.33 OFFICIAL</span>
     <h1>RYUSTREAM</h1>
     <p class="sub">AllDebrid &bull; Real-Debrid &bull; Premiumize &bull; TorBox &bull; Trakt &bull; Simkl &bull; MDBList<br>Ultra-Lightweight Kodi 20/21 Debrid &amp; Media Hub</p>
 
@@ -41,19 +45,22 @@
     <div class="card">
       <h2>Screenshots</h2>
       <div class="grid">
-        <div class="shot"><img src="screenshots/01-home.jpg" alt="Home"><p><b>Home Screen:</b> Fast, clean TV-remote-friendly UI.</p></div>
-        <div class="shot"><img src="screenshots/02-details.jpg" alt="Details"><p><b>Details:</b> Rich metadata, ratings, and instant playback.</p></div>
-        <div class="shot"><img src="screenshots/03-sources.jpg" alt="Sources"><p><b>4K Sources:</b> Cached Debrid links with 4K HDR / DV support.</p></div>
-        <div class="shot"><img src="screenshots/04-qr.jpg" alt="QR Auth"><p><b>QR Code Auth:</b> Scan with your phone to connect accounts.</p></div>
+        <div class="shot"><img src="screenshots/01-home.png" alt="Home"><p><b>Home Screen:</b> Fast, clean TV-remote-friendly UI.</p></div>
+        <div class="shot"><img src="screenshots/02-debrid.png" alt="Debrid Cloud"><p><b>Multi-Debrid &amp; Sync:</b> Supports AllDebrid, Real-Debrid, TorBox &amp; Trakt.</p></div>
+        <div class="shot"><img src="screenshots/03-more.png" alt="Custom Menu"><p><b>Custom Tiles:</b> Quick access to Anime, Discover, Lists &amp; Settings.</p></div>
+        <div class="shot"><img src="screenshots/04-qr.png" alt="QR Auth"><p><b>QR Code Auth:</b> Scan with your phone to connect accounts instantly.</p></div>
       </div>
     </div>
+
     <div class="card">
       <h2>How to Install in Kodi (2 Minutes)</h2>
       <ol>
-        <li>Enable <b>Unknown sources</b> in Kodi via <b>Settings &rsaquo; System &rsaquo; Add-ons</b>.</li>
-        <li>Add source via <b>Settings &rsaquo; File manager &rsaquo; Add source</b> using URL <code>https://github.io</code> named <b>ryustream</b>.</li>
-        <li>Install <code>repository.ryustream-1.1.5.zip</code> from <b>Add-ons &rsaquo; Install from zip file &rsaquo; ryustream</b>.</li>
-        <li>Install the <b>RyuStream</b> video add-on from <b>Install from repository &rsaquo; RyuStream Repository &rsaquo; Video add-ons</b> and authorize Debrid Cloud.</li>
+        <li>Open Kodi, go to <b>Settings &rsaquo; System &rsaquo; Add-ons</b> and enable <b>Unknown sources</b>.</li>
+        <li>Go back to <b>Settings &rsaquo; File manager &rsaquo; Add source</b>.</li>
+        <li>Click <code>&lt;None&gt;</code>, type: <code>https://github.io</code> and name it <b>ryustream</b>.</li>
+        <li>Go to <b>Add-ons &rsaquo; Install from zip file &rsaquo; ryustream</b> and select <code>repository.ryustream-1.1.5.zip</code>.</li>
+        <li>Go to <b>Install from repository &rsaquo; RyuStream Repository &rsaquo; Video add-ons</b> and install <b>RyuStream</b>.</li>
+        <li>Open <b>RyuStream</b>, click <b>Debrid Cloud (Authorize)</b> and scan the QR Code with your phone.</li>
       </ol>
     </div>
 
@@ -61,18 +68,19 @@
       <h2>Support &amp; Contact</h2>
       <div class="support-box">
         <h3>☕ Support the Developer</h3>
-        <p>Built by a retired developer. Consider supporting via <a href="https://buymeacoffee.com" target="_blank" style="color:#fbbf24;font-weight:bold;">Buy Me a Coffee</a>.</p>
+        <p>Hi! I'm a retired developer building and maintaining this Kodi video add-on in my free time. If this add-on saves you time and brings you great entertainment, consider buying me a coffee! Your support keeps the updates coming and helps cover my testing costs.</p>
+        <p style="margin-bottom: 0;">👉 <a href="https://buymeacoffee.com" target="_blank" style="color:#fbbf24;font-weight:bold;">Buy Me a Coffee</a> — Thank you for your kindness!</p>
       </div>
-      <p style="margin-bottom: 0;"><b>Thailand Users:</b> LINE ID: @631llmic</p>
+      <p style="margin-bottom: 0;"><b>Thailand Users:</b> Contact Admin via <b>LINE ID: @631llmic</b></p>
     </div>
 
     <div class="card files">
-      <h2>Direct File Index</h2>
+      <h2>Direct File Index (Kodi File Manager)</h2>
       <a href="repository.ryustream-1.1.5.zip">repository.ryustream-1.1.5.zip</a>
     </div>
 
     <div class="footer">
-      <b>Legal Disclaimer:</b> RyuStream is an open-source (GPL-3.0) cloud management front-end for Kodi. No media content is hosted or distributed. TMDb provides metadata.
+      <b>Legal Disclaimer:</b> RyuStream is a free, open-source (GPL-3.0) cloud management front-end for Kodi. It does not host, store, or distribute any media content. Metadata provided by TMDb.
     </div>
   </div>
 </body>
