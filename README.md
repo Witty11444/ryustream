@@ -20,7 +20,7 @@ Official Kodi Repository for **RyuStream (v3.4.31)** — Ultra-fast 4K Debrid Cl
 1. Open **Kodi**, go to **Settings** ⚙️ → **System** → **Add-ons**, and enable **Unknown sources**.
 2. Go back to **Settings** ⚙️ → **File Manager** → **Add source** → click `<None>`.
 3. Type the exact URL below (including the trailing `/`) and click **OK**:
-   `https://github.io`
+   `https://witty11444.github.io/ryustream/`
 4. Enter **`ryustream`** as the media source name and click **OK**.
 5. Return to the Kodi home screen, select **Add-ons** → click the **Package Installer icon (open box)** at the top-left.
 6. Select **Install from zip file** → choose **`ryustream`** → click **`repository.ryustream-1.1.5.zip`**.
