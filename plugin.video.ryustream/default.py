@@ -1022,7 +1022,14 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         if panel_id == 5001:
             self.row1_mode = 'catalog'
         self.getControl(label_id).setLabel(f"[B]{title}[/B]")
-        items = fetch_tmdb(endpoint, extra_params)
+        params = dict(extra_params or {})
+        anime_only = bool(params.pop('_anime_only', False))
+        items = fetch_tmdb(endpoint, params)
+        if anime_only:
+            items = [item for item in items
+                     if item.get('media_type') == 'tv'
+                     and 16 in (item.get('genre_ids') or [])
+                     and item.get('original_language') == 'ja']
         panel = self.getControl(panel_id)
         panel.reset()
         list_items = list()
@@ -1054,6 +1061,80 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         self.populate_row(5001, 103, 'trending/all/week', 'TRENDING NOW')
         self.populate_row(5002, 104, 'movie/popular', 'POPULAR MOVIES')
         self.populate_row(5003, 105, 'discover/tv', 'POPULAR ANIME & SERIES', {'with_genres': '16', 'with_original_language': 'ja', 'sort_by': 'popularity.desc'})
+        self.focus_panel_or_home(5001)
+
+    def get_next_episode(self, tmdb_id, season, episode):
+        """Return the next aired/listed episode position, falling back to E+1."""
+        next_season, next_episode = int(season), int(episode) + 1
+        try:
+            detail = fetch_tmdb_detail('tv', tmdb_id)
+            season_count = int((detail or {}).get('number_of_seasons') or next_season)
+            api_key = get_tmdb_key()
+            url = f"https://api.themoviedb.org/3/tv/{tmdb_id}/season/{season}"
+            response = SESSION.get(url, params={'api_key': api_key, 'language': 'en-US'}, timeout=8)
+            if response.ok:
+                season_data = response.json()
+                episode_count = int(season_data.get('number_of_episodes') or len(season_data.get('episodes') or []))
+                if episode_count and int(episode) >= episode_count and next_season < season_count:
+                    next_season, next_episode = next_season + 1, 1
+        except Exception as exc:
+            xbmc.log(f'[RyuStream] Could not determine next episode boundary: {exc}', xbmc.LOGDEBUG)
+        return next_season, next_episode
+
+    def open_home_menu(self):
+        self.set_cloud_mode(False)
+        choices = [
+            'Trending Movies', 'Trending TV Shows', 'Trending Anime',
+            'Popular Movies', 'Popular TV Shows', 'Popular Anime'
+        ]
+        idx = xbmcgui.Dialog().select('Home', choices)
+        if idx < 0:
+            return
+        self.open_home_category(idx)
+
+    def open_home_category(self, idx):
+        self.set_cloud_mode(False)
+        catalog = [
+            ('trending/movie/day', 'Trending Movies', {}),
+            ('trending/tv/day', 'Trending TV Shows', {}),
+            ('trending/tv/day', 'Trending Anime', {'_anime_only': True}),
+            ('movie/popular', 'Popular Movies', {}),
+            ('tv/popular', 'Popular TV Shows', {}),
+            ('discover/tv', 'Popular Anime', {'with_genres': '16', 'with_original_language': 'ja', 'sort_by': 'popularity.desc'})
+        ]
+        endpoint, title, filters = catalog[idx]
+        self.populate_row(5001, 103, endpoint, title, filters)
+        for panel_id, label_id in ((5002, 104), (5003, 105)):
+            self.getControl(panel_id).reset()
+            self.getControl(label_id).setLabel('')
+        self.focus_panel_or_home(5001)
+
+    def open_settings_menu(self):
+        self.set_cloud_mode(False)
+        shortcuts = [
+            ('Trending Movies', 'Home catalog', 'home:0', 'tile_discover_v4.png'),
+            ('Trending TV Shows', 'Home catalog', 'home:1', 'tile_discover_v4.png'),
+            ('Trending Anime', 'Home catalog', 'home:2', 'tile_anime_v4.png'),
+            ('Popular Movies', 'Home catalog', 'home:3', 'tile_discover_v4.png'),
+            ('Popular TV Shows', 'Home catalog', 'home:4', 'tile_discover_v4.png'),
+            ('Popular Anime', 'Home catalog', 'home:5', 'tile_anime_v4.png'),
+            ('Search Movies', 'Search', 'search:movie', 'tile_discover_v4.png'),
+            ('Search TV Shows', 'Search', 'search:tv', 'tile_discover_v4.png'),
+            ('Search Anime', 'Search', 'search:anime', 'tile_anime_v4.png'),
+            ('Add-on Preferences', 'Debrid, subtitle and app settings', 'preferences', 'tile_quality_v4.png')
+        ]
+        built = []
+        for title, subtitle, action, icon_name in shortcuts:
+            icon_path = os.path.join(ADDON_PATH, 'resources', 'skins', 'Default', 'media', icon_name)
+            item = xbmcgui.ListItem(label=title, label2=subtitle)
+            item.setProperty('settings_action', action)
+            item.setProperty('plot', f'{title} • {subtitle}')
+            item.setArt({'poster': icon_path, 'thumb': icon_path, 'icon': icon_path})
+            built.append(item)
+        self.getControl(103).setLabel('[B]Settings • Shortcuts[/B]')
+        for panel_id in (5001, 5002, 5003):
+            self.getControl(panel_id).reset()
+        self.getControl(5001).addItems(built)
         self.focus_panel_or_home(5001)
 
     def load_authorize_cards(self):
@@ -1123,6 +1204,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
 
         season = 1
         episode = 1
+        requested_episodes = [(season, episode)]
         if m_type == 'tv':
             s_in = xbmcgui.Dialog().numeric(0, f'{m_title} - Season Number', '1')
             if not s_in:
@@ -1132,6 +1214,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 return
             season = int(s_in)
             episode = int(e_in)
+            requested_episodes = [(season, episode)]
+            if xbmcgui.Dialog().yesno('Scrape Next Episode?', f'Scrape S{season:02d}E{episode + 1:02d} as well as S{season:02d}E{episode:02d}?'):
+                next_season, next_episode = self.get_next_episode(tmdb_id, season, episode)
+                requested_episodes.append((next_season, next_episode))
 
         backdrop = li.getArt('fanart') or li.getArt('poster')
         scraper_mode = getattr(self, 'scraper_mode', ADDON.getSetting('scraper_mode') or 'Internal')
@@ -1151,22 +1237,31 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 if not imdb_id:
                     raise RuntimeError('Could not find IMDb ID for this title')
                 found = []
-                if internal_enabled:
-                    try:
-                        internal_results = search_internal_streams(imdb_id, m_type, season, episode, 'All (4K / 1080p / 720p)')
-                        found.extend(internal_results)
-                        xbmc.log(f'[RyuStream] internal scraper total={len(internal_results)}', xbmc.LOGINFO)
-                    except Exception as e:
-                        xbmc.log(f'[RyuStream] internal scraper failed: {e}', xbmc.LOGWARNING)
-                        result['errors'].append(f'Internal: {e}')
-                if external_enabled:
-                    try:
-                        external_results = search_external_streams(m_title, li.getProperty('year'), imdb_id, m_type, season, episode)
-                        found.extend(external_results)
-                        xbmc.log(f'[RyuStream] external scraper total={len(external_results)}', xbmc.LOGINFO)
-                    except Exception as e:
-                        xbmc.log(f'[RyuStream] external scraper failed: {e}', xbmc.LOGWARNING)
-                        result['errors'].append(f'External: {e}')
+                for scrape_season, scrape_episode in requested_episodes:
+                    episode_results = []
+                    if internal_enabled:
+                        try:
+                            internal_results = search_internal_streams(imdb_id, m_type, scrape_season, scrape_episode, 'All (4K / 1080p / 720p)')
+                            episode_results.extend(internal_results)
+                            xbmc.log(f'[RyuStream] internal scraper S{scrape_season:02d}E{scrape_episode:02d} total={len(internal_results)}', xbmc.LOGINFO)
+                        except Exception as e:
+                            xbmc.log(f'[RyuStream] internal scraper failed: {e}', xbmc.LOGWARNING)
+                            result['errors'].append(f'Internal S{scrape_season:02d}E{scrape_episode:02d}: {e}')
+                    if external_enabled:
+                        try:
+                            external_results = search_external_streams(m_title, li.getProperty('year'), imdb_id, m_type, scrape_season, scrape_episode)
+                            episode_results.extend(external_results)
+                            xbmc.log(f'[RyuStream] external scraper S{scrape_season:02d}E{scrape_episode:02d} total={len(external_results)}', xbmc.LOGINFO)
+                        except Exception as e:
+                            xbmc.log(f'[RyuStream] external scraper failed: {e}', xbmc.LOGWARNING)
+                            result['errors'].append(f'External S{scrape_season:02d}E{scrape_episode:02d}: {e}')
+                    for stream in episode_results:
+                        stream['_season'] = scrape_season
+                        stream['_episode'] = scrape_episode
+                        if len(requested_episodes) > 1:
+                            ep_tag = f"S{scrape_season:02d}E{scrape_episode:02d}"
+                            stream['name'] = f"[{ep_tag}] {stream.get('name') or stream.get('label') or 'Stream'}"
+                    found.extend(episode_results)
                 unique, seen = [], {}
                 for stream in found:
                     magnet = stream.get('magnet', '')
@@ -1174,7 +1269,8 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         continue
                     info_hash = re.search(r'btih:([^&]+)', magnet, re.IGNORECASE)
                     source_type = str(stream.get('source_type', 'Scraper')).lower()
-                    dedupe_key = (source_type, info_hash.group(1).lower() if info_hash else magnet.lower())
+                    episode_key = (stream.get('_season'), stream.get('_episode'))
+                    dedupe_key = (source_type, info_hash.group(1).lower() if info_hash else magnet.lower(), episode_key)
                     source_name = f"{stream.get('source_type', 'Scraper')} / {stream.get('scraper', 'Unknown')}"
                     if dedupe_key in seen:
                         existing = unique[seen[dedupe_key]]
@@ -1243,8 +1339,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 if stream_size is None and isinstance(selected_stream.get('size'), (int, float)):
                     stream_size = int(float(selected_stream['size']) * (1024 ** 3))
                 hash_match = re.search(r'btih:([^&]+)', str(selected_stream.get('magnet') or ''), re.I)
+                selected_season = int(selected_stream.get('_season', season))
+                selected_episode = int(selected_stream.get('_episode', episode))
                 subtitle_paths = get_submaker_subtitles(
-                    manifest_url, m_type, subtitle_imdb_id, season, episode,
+                    manifest_url, m_type, subtitle_imdb_id, selected_season, selected_episode,
                     selected_stream.get('name') or selected_stream.get('label') or m_title,
                     stream_size, hash_match.group(1) if hash_match else ''
                 )
@@ -1274,16 +1372,27 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             self.update_quality_button()
             xbmcgui.Dialog().notification('Quality Filter', self.quality_mode, xbmcgui.NOTIFICATION_INFO, 3000)
 
-    def open_search_dialog(self):
+    def open_search_dialog(self, mode=None):
         self.set_cloud_mode(False)
-        kb = xbmc.Keyboard('', 'Search Movies, TV Shows & Anime')
+        modes = ['Search Movies', 'Search TV Shows', 'Search Anime']
+        mode_idx = {'movie': 0, 'tv': 1, 'anime': 2}.get(mode, -1)
+        if mode_idx < 0:
+            mode_idx = xbmcgui.Dialog().select('Search', modes)
+            if mode_idx < 0:
+                return
+        mode = ('movie', 'tv', 'anime')[mode_idx]
+        kb = xbmc.Keyboard('', modes[mode_idx])
         kb.doModal()
         if not kb.isConfirmed():
             return
         query = kb.getText().strip()
         if not query:
             return
-        self.populate_row(5001, 103, 'search/multi', f'Search Results: {query}', {'query': query})
+        endpoint = 'search/movie' if mode == 'movie' else ('search/tv' if mode == 'tv' else 'search/multi')
+        params = {'query': query}
+        if mode == 'anime':
+            params['_anime_only'] = True
+        self.populate_row(5001, 103, endpoint, f'{modes[mode_idx]}: {query}', params)
         self.focus_panel_or_home(5001)
 
     def open_discover_menu(self):
@@ -1608,8 +1717,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
     def onClick(self, controlId):
         try:
             if controlId == 901:
-                self.load_default_rows()
-                self.focus_panel_or_home(5001)
+                self.open_home_menu()
             elif controlId == 904:
                 self.open_search_dialog()
             elif controlId == 902:
@@ -1618,8 +1726,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             elif controlId == 910:
                 self.open_more_menu()
             elif controlId == 911:
-                ADDON.openSettings()
-                self.setFocusId(911)
+                self.open_settings_menu()
             elif controlId == 909:
                 self.close()
             elif 7001 <= controlId <= 7016:
@@ -1644,8 +1751,16 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 if not li:
                     return
                 more_act = li.getProperty('more_action')
+                settings_act = li.getProperty('settings_action')
                 srv_id = li.getProperty('srv_id')
-                if more_act:
+                if settings_act:
+                    if settings_act.startswith('home:'):
+                        self.open_home_category(int(settings_act.split(':', 1)[1]))
+                    elif settings_act.startswith('search:'):
+                        self.open_search_dialog(settings_act.split(':', 1)[1])
+                    elif settings_act == 'preferences':
+                        ADDON.openSettings()
+                elif more_act:
                     self.handle_more_tile(more_act)
                 elif srv_id:
                     self.handle_auth_click(srv_id, li.getProperty('srv_name') or li.getLabel(), li.getProperty('setting_id'))
