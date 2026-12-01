@@ -136,7 +136,75 @@ def clear_db_cache(optimize=False):
             c.execute('VACUUM')
         conn.close()
 
-def set_video_info(li, title, year=0, rating=0.0, plot=''):
+WATCHED_CACHE_TTL = 20 * 60
+
+def clear_watched_cache(service=None):
+    init_db()
+    prefix = f'watched_tmdb_v1_{service}_' if service else 'watched_tmdb_v1_'
+    with DB_LOCK:
+        conn = sqlite3.connect(DB_PATH, timeout=15)
+        conn.execute('DELETE FROM cache WHERE substr(key, 1, ?) = ?', (len(prefix), prefix))
+        conn.commit()
+        conn.close()
+
+def _watched_ids_from_response(payload, service, media_type):
+    ids = set()
+    key = 'movies' if media_type == 'movie' else 'shows'
+    if service == 'trakt':
+        rows = payload if isinstance(payload, list) else []
+        child = 'movie' if media_type == 'movie' else 'show'
+        for row in rows:
+            tmdb_id = (row.get(child) or {}).get('ids', {}).get('tmdb')
+            if tmdb_id:
+                ids.add(str(tmdb_id))
+    else:
+        rows = payload.get(key, []) if isinstance(payload, dict) else []
+        child = 'movie' if media_type == 'movie' else 'show'
+        for row in rows:
+            tmdb_id = (row.get(child) or {}).get('ids', {}).get('tmdb')
+            if tmdb_id:
+                ids.add(str(tmdb_id))
+    return ids
+
+def get_watched_tmdb_ids(media_type, force_refresh=False):
+    """Return cached watched TMDb IDs from connected Trakt and Simkl accounts."""
+    if media_type not in ('movie', 'tv'):
+        return set()
+    watched = set()
+    for service, token_setting in (('trakt', 'trakt_token'), ('simkl', 'simkl_token')):
+        token = ADDON.getSetting(token_setting).strip()
+        if not token:
+            continue
+        cache_key = f'watched_tmdb_v1_{service}_{media_type}'
+        cached = None if force_refresh else get_cache(cache_key)
+        if isinstance(cached, list):
+            watched.update(str(value) for value in cached)
+            continue
+        try:
+            if service == 'trakt':
+                headers = {
+                    'Content-Type': 'application/json', 'trakt-api-version': '2',
+                    'trakt-api-key': ADDON.getSetting('trakt_client_id').strip() or TRAKT_CLIENT_ID,
+                    'Authorization': f'Bearer {token}'
+                }
+                path = 'movies' if media_type == 'movie' else 'shows'
+                response = SESSION.get(f'https://api.trakt.tv/sync/watched/{path}', headers=headers, timeout=7)
+            else:
+                headers = {
+                    'Authorization': f'Bearer {token}',
+                    'simkl-api-key': ADDON.getSetting('simkl_client_id').strip() or SIMKL_CLIENT_ID
+                }
+                path = 'movies' if media_type == 'movie' else 'shows'
+                response = SESSION.get(f'https://api.simkl.com/sync/all-items/{path}/completed', headers=headers, timeout=7)
+            response.raise_for_status()
+            ids = _watched_ids_from_response(response.json(), service, media_type)
+            set_cache(cache_key, sorted(ids), WATCHED_CACHE_TTL)
+            watched.update(ids)
+        except Exception as exc:
+            xbmc.log(f'[RyuStream] {service} watched sync failed ({media_type}): {exc}', xbmc.LOGWARNING)
+    return watched
+
+def set_video_info(li, title, year=0, rating=0.0, plot='', watched=False):
     try:
         tag = li.getVideoInfoTag()
         tag.setTitle(title)
@@ -146,6 +214,8 @@ def set_video_info(li, title, year=0, rating=0.0, plot=''):
             tag.setRating(float(rating))
         if plot:
             tag.setPlot(plot)
+        if watched:
+            tag.setPlaycount(1)
         return
     except Exception:
         pass
@@ -156,6 +226,8 @@ def set_video_info(li, title, year=0, rating=0.0, plot=''):
         info['rating'] = float(rating)
     if plot:
         info['plot'] = plot
+    if watched:
+        info['playcount'] = 1
     li.setInfo('video', info)
 
 def fetch_tmdb(endpoint, extra_params=None):
@@ -254,11 +326,8 @@ def resolve_debrid_magnet(magnet_uri):
                     unlock_response.raise_for_status()
                     unlocked = unlock_response.json()
                     if unlocked.get('download'):
-                        match = re.search(r'btih:([^&]+)', str(magnet_uri), re.I)
-                        if match:
-                            rd_hash = normalize_btih(match.group(1))
-                            set_cache('rd_confirmed_cached_' + rd_hash, True, ttl=60 * 86400)
-                            xbmc.log(f'[RyuStream] RD cached hash remembered after successful playback: {rd_hash[:12]}', xbmc.LOGINFO)
+                        ready_message = 'Account cached file ready' if info.get('status') == 'downloaded' else 'Stream resolved and ready'
+                        xbmcgui.Dialog().notification('Real-Debrid', ready_message, xbmcgui.NOTIFICATION_INFO, 3500)
                         return unlocked['download']
                     raise RuntimeError(unlocked.get('error', 'Real-Debrid failed to unlock selected file'))
                 if info.get('status') in ('error', 'virus', 'magnet_error', 'dead'):
@@ -399,9 +468,82 @@ def quality_counts_by_source(streams):
     return counts
 
 
+def _stream_hash(stream):
+    match = re.search(r'btih:([^&]+)', str(stream.get('magnet', '')), re.I)
+    return normalize_btih(match.group(1)) if match else ''
+
+
+def _provider_hash_cache(provider, token, hashes, check_func):
+    """Use a short-lived per-account cache so repeated scrapes avoid extra API calls."""
+    token_key = hashlib.sha1(token.encode('utf-8')).hexdigest()[:12]
+    hash_key = hashlib.sha1(','.join(hashes).encode('ascii', 'ignore')).hexdigest()[:12]
+    cache_key = 'server_cache_v1_%s_%s_%s' % (provider, token_key, hash_key)
+    cached = get_cache(cache_key)
+    if isinstance(cached, dict):
+        return cached
+    result = check_func(token, hashes)
+    set_cache(cache_key, result, ttl=1800)
+    return result
+
+
+def _torbox_cache_check(token, hashes):
+    result = {}
+    headers = {'Authorization': 'Bearer ' + token}
+    url = 'https://api.torbox.app/v1/api/torrents/checkcached'
+    def is_available(value):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (list, tuple)):
+            return bool(value)
+        if isinstance(value, dict):
+            for key in ('cached', 'availability', 'files', 'items'):
+                if key in value:
+                    return is_available(value[key])
+            return str(value.get('status', '')).lower() in ('cached', 'ready', 'completed')
+        return bool(value)
+    # TorBox documents roughly 100 hashes per request; keep URLs small for TV boxes.
+    for start in range(0, len(hashes), 80):
+        batch = hashes[start:start + 80]
+        response = SESSION.get(url, params=[('hash', value) for value in batch] + [('format', 'object')], headers=headers, timeout=15)
+        response.raise_for_status()
+        payload = response.json()
+        data = payload.get('data', payload) if isinstance(payload, dict) else payload
+        if isinstance(data, dict):
+            for info_hash, value in data.items():
+                result[normalize_btih(info_hash)] = is_available(value)
+        elif isinstance(data, list):
+            for i, value in enumerate(data[:len(batch)]):
+                if isinstance(value, dict):
+                    info_hash = value.get('hash') or value.get('infoHash') or batch[i]
+                    is_cached = is_available(value)
+                else:
+                    info_hash, is_cached = batch[i], value
+                result[normalize_btih(info_hash)] = is_available(is_cached)
+    return result
+
+
+def _premiumize_cache_check(token, hashes):
+    result = {}
+    url = 'https://www.premiumize.me/api/cache/check'
+    headers = {'Authorization': 'Bearer ' + token}
+    # Premiumize returns hit arrays in the same order as submitted items.
+    for start in range(0, len(hashes), 80):
+        batch = hashes[start:start + 80]
+        magnets = ['magnet:?xt=urn:btih:' + value for value in batch]
+        response = SESSION.post(url, data=[('items[]', value) for value in magnets], headers=headers, timeout=20)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get('status') != 'success':
+            raise RuntimeError(str(payload.get('message') or payload.get('error') or 'Premiumize cache check failed'))
+        hits = payload.get('response', [])
+        for index, info_hash in enumerate(batch):
+            result[info_hash] = bool(hits[index]) if index < len(hits) else False
+    return result
+
+
 def real_debrid_cached_hashes():
-    """Return torrent hashes already completed in this user's Real-Debrid cloud."""
-    if ADDON.getSetting('enable_rd') == 'false':
+    """Return completed hashes already in this account (not a global cache lookup)."""
+    if not ADDON.getSettingBool('enable_rd'):
         return None
     token = ADDON.getSetting('rd_apikey').strip()
     if not token:
@@ -411,24 +553,15 @@ def real_debrid_cached_hashes():
     cached = set()
     offset = 0
     while True:
-        response = SESSION.get(url, params={'limit': 5000, 'offset': offset}, headers=headers, timeout=20)
-        # Requests considers HTTP 204 successful, but it has no JSON body.
-        # Real-Debrid uses it when this account has no saved torrents.
+        response = SESSION.get(url, params={'limit': 5000, 'offset': offset}, headers=headers, timeout=15)
         if response.status_code == 204:
             break
-        if not response.ok:
-            body = (response.text or '').strip().replace('\r', ' ').replace('\n', ' ')[:180]
-            raise RuntimeError(f'Real-Debrid HTTP {response.status_code}: {body or "empty response"}')
-        try:
-            torrents = response.json()
-        except ValueError:
-            content_type = response.headers.get('Content-Type', 'unknown')
-            body = (response.text or '').strip().replace('\r', ' ').replace('\n', ' ')[:180]
-            raise RuntimeError(f'Real-Debrid returned non-JSON (HTTP {response.status_code}, {content_type}): {body or "empty response"}')
+        response.raise_for_status()
+        torrents = response.json()
         if not isinstance(torrents, list):
             raise RuntimeError('Unexpected Real-Debrid torrents response')
         for torrent in torrents:
-            info_hash = str(torrent.get('hash', '')).strip().lower()
+            info_hash = normalize_btih(torrent.get('hash', ''))
             if info_hash and torrent.get('status') == 'downloaded':
                 cached.add(info_hash)
         if len(torrents) < 5000:
@@ -447,25 +580,81 @@ def normalize_btih(info_hash):
     return value.lower()
 
 
-def mark_real_debrid_cache(streams):
+def mark_provider_cache(streams):
+    """Annotate streams with verified provider server-cache hits before showing picker."""
+    unique_hashes = sorted(set(_stream_hash(stream) for stream in streams if _stream_hash(stream)))
+    for stream in streams:
+        stream['server_cached_by'] = []
+        stream['rd_account_cached'] = False
+        stream['cache_providers_checked'] = []
+    checked = []
+    errors = []
+    provider_status = {}
+
+    adapters = (
+        ('enable_tb', 'tb_apikey', 'TorBox', 'TB', _torbox_cache_check),
+        ('enable_pm', 'pm_apikey', 'Premiumize', 'PM', _premiumize_cache_check),
+    )
+    for enabled_id, token_id, name, badge, checker in adapters:
+        token = ADDON.getSetting(token_id).strip()
+        if not ADDON.getSettingBool(enabled_id):
+            provider_status[name] = 'disabled'
+            continue
+        if not token:
+            provider_status[name] = 'needs authorization'
+            continue
+        if not unique_hashes:
+            provider_status[name] = 'no torrent hashes to check'
+            continue
+        try:
+            hits = _provider_hash_cache(badge.lower(), token, unique_hashes, checker)
+            checked.append(name)
+            provider_status[name] = 'server cache checked'
+            for stream in streams:
+                info_hash = _stream_hash(stream)
+                stream['cache_providers_checked'].append(name)
+                if info_hash and hits.get(info_hash) is True:
+                    stream['server_cached_by'].append(badge)
+        except Exception as e:
+            errors.append(name)
+            provider_status[name] = 'check failed'
+            xbmc.log(f'[RyuStream] {name} cache check failed: {e}', xbmc.LOGWARNING)
+
+    # Real-Debrid exposes account torrents but its public instant-availability endpoint
+    # is disabled. Keep account hits distinct from a global server-cache result.
     try:
-        cached_hashes = real_debrid_cached_hashes()
-        if cached_hashes is None:
-            xbmc.log('[RyuStream] RD cache check skipped: Real-Debrid is not authorized/enabled', xbmc.LOGINFO)
-            return False
-        for stream in streams:
-            match = re.search(r'btih:([^&]+)', str(stream.get('magnet', '')), re.I)
-            info_hash = normalize_btih(match.group(1)) if match else ''
-            remembered = get_cache('rd_confirmed_cached_' + info_hash) if info_hash else None
-            stream['rd_cached'] = bool(info_hash and (info_hash in cached_hashes or remembered is True))
-        cached_count = sum(1 for stream in streams if stream.get('rd_cached'))
-        xbmc.log(f'[RyuStream] RD cache matches={cached_count} of {len(streams)} (cloud hashes={len(cached_hashes)})', xbmc.LOGINFO)
-        return True
+        rd_hashes = real_debrid_cached_hashes()
+        if rd_hashes is not None:
+            checked.append('Real-Debrid account')
+            provider_status['Real-Debrid'] = 'account cloud checked'
+            for stream in streams:
+                info_hash = _stream_hash(stream)
+                stream['cache_providers_checked'].append('Real-Debrid')
+                stream['rd_account_cached'] = bool(info_hash and info_hash in rd_hashes)
+        elif ADDON.getSettingBool('enable_rd'):
+            provider_status['Real-Debrid'] = 'needs authorization'
+        else:
+            provider_status['Real-Debrid'] = 'disabled'
     except Exception as e:
-        for stream in streams:
-            stream['rd_cached'] = None
-        xbmc.log(f'[RyuStream] RD cache check failed: {e}', xbmc.LOGWARNING)
-        return False
+        errors.append('Real-Debrid')
+        provider_status['Real-Debrid'] = 'account check failed'
+        xbmc.log(f'[RyuStream] Real-Debrid account-cache lookup failed: {e}', xbmc.LOGWARNING)
+
+    # AllDebrid's documented ready flag comes from magnet/upload, which creates a
+    # cloud magnet. Do not mutate the user's cloud during background scrape checks.
+    if ADDON.getSettingBool('enable_ad') and ADDON.getSetting('ad_apikey').strip():
+        provider_status['AllDebrid'] = 'resolve on selection'
+        xbmc.log('[RyuStream] AllDebrid server-cache check skipped: documented endpoint adds magnets to account', xbmc.LOGINFO)
+    elif ADDON.getSettingBool('enable_ad'):
+        provider_status['AllDebrid'] = 'needs authorization'
+    else:
+        provider_status['AllDebrid'] = 'disabled'
+
+    for stream in streams:
+        stream['server_cached'] = bool(stream['server_cached_by'])
+    count = sum(1 for stream in streams if stream.get('server_cached'))
+    xbmc.log(f'[RyuStream] Server-cache hits={count}/{len(streams)} checked={checked} errors={errors}', xbmc.LOGINFO)
+    return {'checked': checked, 'errors': errors, 'hits': count, 'providers': provider_status}
 
 
 def apply_quality_filter(streams, quality_filter):
@@ -481,7 +670,7 @@ def apply_quality_filter(streams, quality_filter):
 
 
 def balance_scraper_sources(streams, limit=None):
-    """Put RD cached results first, grouped by source, quality and descending size."""
+    """Put verified server-cache hits first, then account hits, grouped by source/quality/size."""
     quality_order = {'4K': 0, '1080p': 1, '720p': 2, None: 3}
     def source_rank(item):
         return 0 if any(str(tag).lower().startswith('internal /') for tag in item.get('sources', [])) else 1
@@ -502,8 +691,7 @@ def balance_scraper_sources(streams, limit=None):
             pass
         return 0
     def cache_rank(item):
-        status = item.get('rd_cached')
-        return 0 if status is True else (1 if status is False else 2)
+        return 0 if item.get('server_cached') else (1 if item.get('rd_account_cached') else 2)
     return sorted(streams, key=lambda item: (cache_rank(item), source_rank(item), quality_order.get(stream_quality_bucket(item), 3), -size_bytes(item), str(item.get('name', '')).lower()))
 
 
@@ -917,6 +1105,7 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                 tok_res = SESSION.post(tok_url, json={'code': dev_code, 'client_id': TRAKT_CLIENT_ID}, headers=t_headers, timeout=8)
                 if tok_res.status_code == 200:
                     ADDON.setSetting('trakt_token', tok_res.json().get('access_token', ''))
+                    clear_watched_cache('trakt')
                     qr_dlg.close()
                     xbmcgui.Dialog().notification('Trakt.tv', 'Connected via QR Code!', xbmcgui.NOTIFICATION_INFO, 4000)
                     if on_success:
@@ -941,12 +1130,71 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                 chk = SESSION.get(chk_url, timeout=8).json()
                 if chk.get('result') == 'OK' and chk.get('access_token'):
                     ADDON.setSetting('simkl_token', chk['access_token'])
+                    clear_watched_cache('simkl')
                     qr_dlg.close()
                     xbmcgui.Dialog().notification('Simkl', 'Connected via QR Code!', xbmcgui.NOTIFICATION_INFO, 4000)
                     if on_success:
                         on_success()
                     return
             qr_dlg.close()
+
+        elif srv_id == 'wetrakr':
+            api_base = 'https://api.wetrakr.com'
+            qr_dlg = None
+            failed = False
+            try:
+                code_response = SESSION.post(f'{api_base}/oauth/device/code', json={}, timeout=10)
+                code_response.raise_for_status()
+                code_data = code_response.json()
+                device_code = str(code_data.get('device_code') or '')
+                user_code = str(code_data.get('user_code') or '')
+                verify_url = str(code_data.get('verification_url') or 'https://wetrakr.com/activate?platform=kodi')
+                interval = max(2, min(15, int(code_data.get('interval') or 5)))
+                expires_in = max(interval, min(900, int(code_data.get('expires_in') or 600)))
+                if not device_code or not user_code:
+                    raise RuntimeError('WeTrakr did not return a device code')
+                separator = '&' if '?' in verify_url else '?'
+                qr_target = f'{verify_url}{separator}code={urllib.parse.quote(user_code)}'
+                qr_dlg = QRAuthDialog('Authorize WeTrakr', qr_target, verify_url, user_code)
+                qr_dlg.show()
+                deadline = time.time() + expires_in
+                while time.time() < deadline and not qr_dlg.cancelled and not monitor.abortRequested():
+                    xbmc.sleep(interval * 1000)
+                    token_response = SESSION.post(f'{api_base}/oauth/device/token', json={'device_code': device_code}, timeout=8)
+                    if token_response.status_code == 200:
+                        access_token = str(token_response.json().get('access_token') or '')
+                        if access_token:
+                            ADDON.setSetting(setting_id, access_token)
+                            qr_dlg.close()
+                            xbmcgui.Dialog().notification('WeTrakr', 'Connected via device authorization!', xbmcgui.NOTIFICATION_INFO, 4000)
+                            if on_success:
+                                on_success()
+                            return
+                    else:
+                        try:
+                            token_error = token_response.json().get('error')
+                        except Exception:
+                            token_error = ''
+                        if token_error not in ('authorization_pending', 'slow_down'):
+                            raise RuntimeError(f'WeTrakr authorization: {token_error or token_response.status_code}')
+                        if token_error == 'slow_down':
+                            interval = min(15, interval + 2)
+            except Exception as exc:
+                xbmc.log(f'[RyuStream] WeTrakr device authorization failed: {exc}', xbmc.LOGWARNING)
+                failed = True
+            finally:
+                if qr_dlg:
+                    qr_dlg.close()
+            if monitor.abortRequested():
+                return
+            if failed or (qr_dlg and not qr_dlg.cancelled):
+                keyboard = xbmc.Keyboard(ADDON.getSetting(setting_id), 'Paste WeTrakr access token')
+                keyboard.doModal()
+                if keyboard.isConfirmed() and keyboard.getText().strip():
+                    ADDON.setSetting(setting_id, keyboard.getText().strip())
+                    xbmcgui.Dialog().notification('WeTrakr', 'Token saved. Watch history API is not available yet.', xbmcgui.NOTIFICATION_INFO, 4000)
+                    if on_success:
+                        on_success()
 
         elif srv_id in ('torbox', 'mdblist'):
             web_url = "https://" + ("torbox.app/settings" if srv_id == 'torbox' else "mdblist.com")
@@ -979,6 +1227,13 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
     def onInit(self):
         xbmc.executebuiltin('Dialog.Close(busydialog)')
         xbmc.executebuiltin('Dialog.Close(busydialognocancel)')
+        if ADDON.getSetting('asked_auto_start') != 'true':
+            # Persist before showing the prompt so closing the window cannot cause repeat prompts.
+            ADDON.setSetting('asked_auto_start', 'true')
+            if xbmcgui.Dialog().yesno(
+                    'Auto-Start RyuStream',
+                    'Would you like RyuStream to launch automatically whenever Kodi starts? (You can change this later in RyuStream Settings > Startup.)'):
+                ADDON.setSetting('auto_start_on_boot', 'true')
         try:
             self.getControl(102).setLabel(f"v{ADDON.getAddonInfo('version')}")
         except Exception:
@@ -1033,6 +1288,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         panel = self.getControl(panel_id)
         panel.reset()
         list_items = list()
+        watched_ids = {}
+        for watch_type in {item.get('media_type') or ('tv' if 'tv' in endpoint.lower() else 'movie') for item in items}:
+            if watch_type in ('movie', 'tv'):
+                watched_ids[watch_type] = get_watched_tmdb_ids(watch_type)
         for item in items:
             m_title = item.get('title') or item.get('name') or 'Unknown'
             year = (item.get('release_date') or item.get('first_air_date') or '')[:4]
@@ -1050,7 +1309,8 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             li.setProperty('year', year)
             li.setProperty('tmdb_id', str(item.get('id', '')))
             li.setProperty('media_type', m_type)
-            set_video_info(li, m_title, int(year) if year.isdigit() else 0, float(rating), plot)
+            set_video_info(li, m_title, int(year) if year.isdigit() else 0, float(rating), plot,
+                           watched=str(item.get('id', '')) in watched_ids.get(m_type, set()))
             list_items.append(li)
 
         if list_items:
@@ -1167,7 +1427,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             make_card('trakt', 'Trakt', 'trakt_token', 'trakt.png'),
             make_card('simkl', 'Simkl', 'simkl_token', 'simkl.png'),
             make_card('mdblist', 'MDBList', 'mdblist_apikey', 'mdblist.png', is_key=True),
-            make_card('coffee', 'Support RyuStream', 'coffee_supporter', 'support.png')
+            make_card('wetrakr', 'WeTrakr', 'wetrakr_token', 'wetrakr.png')
         ]
 
         self.getControl(603).setLabel("Debrid Cloud Providers  •  Scan QR Code to Authorize")
@@ -1175,7 +1435,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         p1.reset()
         p1.addItems(row1_cards)
 
-        self.getControl(604).setLabel("Watchlist Sync (Trakt • Simkl • MDBList)  &  Support RyuStream")
+        self.getControl(604).setLabel("Watchlist Sync (Trakt • Simkl • MDBList • WeTrakr)")
         p2 = self.getControl(6002)
         p2.reset()
         p2.addItems(row2_cards)
@@ -1187,7 +1447,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
     def handle_auth_click(self, srv_id, name, setting_id):
         authorize_service(srv_id, name, setting_id, on_success=self.load_authorize_cards)
 
-    def play_media_item(self, li):
+    def play_media_item(self, li, episode_override=None, queue_after_current=False):
         m_title = li.getLabel()
         tmdb_id = li.getProperty('tmdb_id')
         m_type = li.getProperty('media_type') or 'movie'
@@ -1206,18 +1466,18 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         episode = 1
         requested_episodes = [(season, episode)]
         if m_type == 'tv':
-            s_in = xbmcgui.Dialog().numeric(0, f'{m_title} - Season Number', '1')
-            if not s_in:
-                return
-            e_in = xbmcgui.Dialog().numeric(0, f'{m_title} - Episode Number', '1')
-            if not e_in:
-                return
-            season = int(s_in)
-            episode = int(e_in)
+            if episode_override:
+                season, episode = episode_override
+            else:
+                s_in = xbmcgui.Dialog().numeric(0, f'{m_title} - Season Number', '1')
+                if not s_in:
+                    return
+                e_in = xbmcgui.Dialog().numeric(0, f'{m_title} - Episode Number', '1')
+                if not e_in:
+                    return
+                season = int(s_in)
+                episode = int(e_in)
             requested_episodes = [(season, episode)]
-            if xbmcgui.Dialog().yesno('Scrape Next Episode?', f'Scrape S{season:02d}E{episode + 1:02d} as well as S{season:02d}E{episode:02d}?'):
-                next_season, next_episode = self.get_next_episode(tmdb_id, season, episode)
-                requested_episodes.append((next_season, next_episode))
 
         backdrop = li.getArt('fanart') or li.getArt('poster')
         scraper_mode = getattr(self, 'scraper_mode', ADDON.getSetting('scraper_mode') or 'Internal')
@@ -1229,7 +1489,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         scrape_dialog.show()
         xbmc.sleep(250)
 
-        result = {'streams': [], 'errors': []}
+        result = {'streams': [], 'errors': [], 'cache_summary': None}
 
         def scrape():
             try:
@@ -1286,12 +1546,18 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             except Exception as e:
                 result['errors'].append(f'Scrape: {e}')
 
+            try:
+                result['cache_summary'] = mark_provider_cache(result['streams'])
+            except Exception as e:
+                xbmc.log(f'RyuStream provider cache check failed: {e}', xbmc.LOGWARNING)
+                result['cache_summary'] = {'checked': [], 'errors': ['Provider cache check failed'], 'hits': 0, 'providers': {}}
+
         worker = threading.Thread(target=scrape, name='RyuStreamScraper', daemon=True)
         worker.start()
         while worker.is_alive():
             xbmc.sleep(100)
         all_streams = result['streams']
-        cache_checked = mark_real_debrid_cache(all_streams)
+        cache_summary = result.get('cache_summary') or {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
         counts = quality_counts(all_streams)
         count_label = f"Available: 4K {counts['4K']}   |   1080p {counts['1080p']}   |   720p {counts['720p']}"
         scrape_dialog.update_status('Scrape complete', count_label)
@@ -1312,7 +1578,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             return
 
         external_status = 'unavailable' if external_enabled and source_counts['External'] == 0 and any(error.startswith('External:') for error in result['errors']) else str(source_counts['External'])
-        picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, streams, source_counts, external_status, total_found, all_streams=all_streams, cache_checked=cache_checked)
+        picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, streams, source_counts, external_status, total_found, all_streams=all_streams, cache_summary=cache_summary)
         sel = picker.choose()
         del picker
         if sel < 0:
@@ -1351,11 +1617,41 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     xbmc.log(f'[RyuStream] attached {len(subtitle_paths)} SubMaker subtitle(s)', xbmc.LOGINFO)
             except Exception as exc:
                 xbmc.log(f'[RyuStream] Could not attach SubMaker subtitles: {exc}', xbmc.LOGWARNING)
-        # Close the add-on home window before handing playback to Kodi so it
-        # cannot remain in front of the video until the user presses Escape.
-        self.close()
+        play_li.setProperty('media_type', m_type)
+        if m_type == 'tv':
+            play_li.setProperty('tmdb_id', str(tmdb_id or ''))
+            play_li.setProperty('season', str(season))
+            play_li.setProperty('episode', str(episode))
+        video_playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
+        if queue_after_current:
+            video_playlist.add(stream_url, play_li)
+        else:
+            video_playlist.clear()
+            video_playlist.add(stream_url, play_li)
+            if m_type == 'tv' and ADDON.getSetting('scrape_next_episode_prompt') != 'false':
+                ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
+                ADDON.setSetting('next_episode_track_season', str(season))
+                ADDON.setSetting('next_episode_track_episode', str(episode))
+                ADDON.setSetting('next_episode_track_title', m_title)
+                ADDON.setSetting('next_episode_track_path', stream_url)
+                ADDON.setSetting('next_episode_prompted_path', '')
+            else:
+                ADDON.setSetting('next_episode_track_tmdb_id', '')
+                ADDON.setSetting('next_episode_track_path', '')
+        # Keep the selected episode in Kodi's video playlist so a scraped next
+        # episode can be queued and start automatically when this one ends.
+        if not queue_after_current:
+            self.close()
         xbmc.sleep(150)
-        xbmc.Player().play(stream_url, play_li)
+        if not queue_after_current:
+            xbmc.Player().play(video_playlist)
+        elif m_type == 'tv':
+            ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
+            ADDON.setSetting('next_episode_track_season', str(season))
+            ADDON.setSetting('next_episode_track_episode', str(episode))
+            ADDON.setSetting('next_episode_track_title', m_title)
+            ADDON.setSetting('next_episode_track_path', stream_url)
+            ADDON.setSetting('next_episode_prompted_path', '')
 
     def select_quality_filter(self):
         options = (
@@ -1506,6 +1802,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         trakt_tok = ADDON.getSetting('trakt_token').strip()
         simkl_tok = ADDON.getSetting('simkl_token').strip()
         mdb_key = ADDON.getSetting('mdblist_apikey').strip()
+        wetrakr_tok = ADDON.getSetting('wetrakr_token').strip()
 
         choices, actions = list(), list()
         if trakt_tok:
@@ -1517,6 +1814,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         if mdb_key:
             choices.append('[MDBList] Watchlist & Custom Lists')
             actions.append(('mdblist', 'all'))
+        if wetrakr_tok:
+            choices.append('[WeTrakr] Watchlist / History')
+            actions.append(('wetrakr', 'watchlist'))
 
         if not choices:
             xbmcgui.Dialog().notification('My Lists', 'Connect Trakt, Simkl, or MDBList in Debrid Cloud first!', xbmcgui.NOTIFICATION_WARNING, 4000)
@@ -1529,8 +1829,16 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         if idx < 0:
             return
         prov, mode = actions[idx]
+        if prov == 'wetrakr':
+            xbmcgui.Dialog().notification(
+                'WeTrakr',
+                'Official API does not currently expose watch history to third-party add-ons.',
+                xbmcgui.NOTIFICATION_WARNING, 5000
+            )
+            return
         if prov == 'refresh':
             self._lists_cache.clear()
+            clear_watched_cache()
             xbmcgui.Dialog().notification('My Lists', 'Cache cleared!', xbmcgui.NOTIFICATION_INFO, 2000)
             return
 
@@ -1738,7 +2046,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     ('trakt', 'Trakt', 'trakt_token'),
                     ('simkl', 'Simkl', 'simkl_token'),
                     ('mdblist', 'MDBList', 'mdblist_apikey'),
-                    ('coffee', 'Support RyuStream', 'coffee_supporter'),
+                    ('wetrakr', 'WeTrakr', 'wetrakr_token'),
                 ]
                 provider_index = controlId - 7001 if controlId <= 7008 else controlId - 7009
                 provider = providers[provider_index]
@@ -1777,13 +2085,22 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
 
 
 class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
-    def __init__(self, title, backdrop, counts, streams, source_counts, external_status, total_found, all_streams=None, cache_checked=False):
+    def __init__(self, title, backdrop, counts, streams, source_counts, external_status, total_found, all_streams=None, cache_summary=None):
         super().__init__()
         self.streams = streams
         self.source_counts = source_counts
         self.external_status = external_status
         self.total_found = total_found
-        self.cache_checked = cache_checked
+        self.cache_summary = cache_summary or {'checked': [], 'errors': [], 'hits': 0}
+        self.provider_badges = []
+        for enabled_id, token_id, badge, color in (
+            ('enable_rd', 'rd_apikey', 'RD', 'FF10E6BC'),
+            ('enable_ad', 'ad_apikey', 'AD', 'FF65D98A'),
+            ('enable_tb', 'tb_apikey', 'TB', 'FF65B8FF'),
+            ('enable_pm', 'pm_apikey', 'PM', 'FFFFC857')
+        ):
+            if ADDON.getSettingBool(enabled_id) and ADDON.getSetting(token_id).strip():
+                self.provider_badges.append(f'[COLOR {color}][B][{badge}][/B][/COLOR]')
         self.selected_index = -1
         self.screen_w = xbmcgui.getScreenWidth()
         self.screen_h = xbmcgui.getScreenHeight()
@@ -1811,7 +2128,7 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.addControl(self.navigation_trap)
         self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, self.screen_h, backdrop or white_tex))
         self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, self.screen_h, white_tex, colorDiffuse='B807111E'))
-        self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, int(145 * self.sy), white_tex, colorDiffuse='E607111E'))
+        self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, int(160 * self.sy), white_tex, colorDiffuse='E607111E'))
         summary_w = min(int(1400 * self.sx), int(self.screen_w * 0.74))
         summary_x = self.screen_w - int(24 * self.sx) - summary_w
         self.addControl(xbmcgui.ControlLabel(
@@ -1852,9 +2169,13 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
             external_text = ' / '.join(source_tags['external'])
             other_text = ' / '.join(source_tags['other'])
             source_text = internal_text or external_text or other_text or '[COLOR FFCBD5E1]SCRAPER / UNKNOWN[/COLOR]'
-            cache_tag = '  |  [COLOR FF65D98A][B]RD CACHED[/B][/COLOR]' if stream.get('rd_cached') is True else ''
+            cache_hits = stream.get('server_cached_by', [])
+            cache_tag = ('  |  [COLOR FF65D98A][B]' + ' + '.join(cache_hits) + ' CACHED[/B][/COLOR]') if cache_hits else ''
+            if not cache_hits and stream.get('rd_account_cached'):
+                cache_tag = '  |  [COLOR FF65D98A][B]RD ACCOUNT CACHED[/B][/COLOR]'
+            provider_tag = ('  |  ' + ' '.join(self.provider_badges)) if self.provider_badges else ''
             size, container, video, hdr, audio, channels = stream_detail_fields(stream)
-            line1 = f'{quality_tag}  |  {source_text}{cache_tag}'
+            line1 = f'{quality_tag}  |  {source_text}{cache_tag}{provider_tag}'
             line2 = f'SIZE: {size}  |  FILE: {container}  |  VIDEO: {video}  |  HDR: {hdr}'
             line3 = f'AUDIO: {audio}  |  CHANNELS: {channels}  |  {stream_name}'
             label = f'{line1}[CR]{line2}[CR]{line3}'
@@ -1865,7 +2186,7 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.addControl(xbmcgui.ControlLabel(self.list_x, footer_y, self.screen_w - int(560 * self.sx), int(38 * self.sy), 'UP / DOWN browse   |   PAGE UP / DOWN next result   |   ENTER select   |   BACK cancel', font='font12', textColor='FFCBD5E1', alignment=2))
         self.page_label = xbmcgui.ControlLabel(self.screen_w - int(470 * self.sx), footer_y, int(400 * self.sx), int(38 * self.sy), '', font='font12', textColor='FF10E6BC', alignment=1)
         self.addControl(self.page_label)
-        self.summary_panel = xbmcgui.ControlImage(summary_x, int(10 * self.sy), summary_w, int(145 * self.sy), white_tex, colorDiffuse='E607111E')
+        self.summary_panel = xbmcgui.ControlImage(summary_x, int(10 * self.sy), summary_w, int(160 * self.sy), white_tex, colorDiffuse='E607111E')
         self.addControl(self.summary_panel)
         
         src_q = quality_counts_by_source(all_streams if all_streams is not None else streams)
@@ -1879,10 +2200,33 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
             f"[COLOR FF10E6BC]INTERNAL  4K:{src_q['Internal']['4K']}  1080p:{src_q['Internal']['1080p']}  720p:{src_q['Internal']['720p']}[/COLOR][CR]{ext_summary}",
             font='font13', textColor='FFFFFFFF', alignment=0
         )
+        provider_status = self.cache_summary.get('providers', {})
+        cache_items = all_streams if all_streams is not None else streams
+        checked_hits = {
+            'TorBox': sum(1 for item in cache_items if 'TB' in item.get('server_cached_by', [])),
+            'Premiumize': sum(1 for item in cache_items if 'PM' in item.get('server_cached_by', [])),
+            'Real-Debrid account': sum(1 for item in cache_items if item.get('rd_account_cached')),
+        }
+        cache_parts = []
+        if provider_status.get('TorBox') == 'server cache checked':
+            cache_parts.append(f"TB CACHE {checked_hits['TorBox']}")
+        elif provider_status.get('TorBox') not in (None, 'disabled'):
+            cache_parts.append('TB ' + provider_status['TorBox'].upper())
+        if provider_status.get('Premiumize') == 'server cache checked':
+            cache_parts.append(f"PM CACHE {checked_hits['Premiumize']}")
+        elif provider_status.get('Premiumize') not in (None, 'disabled'):
+            cache_parts.append('PM ' + provider_status['Premiumize'].upper())
+        if provider_status.get('Real-Debrid') == 'account cloud checked':
+            cache_parts.append(f"RD ACCOUNT CACHE {checked_hits['Real-Debrid account']} / RESOLVE ON SELECT")
+        elif provider_status.get('Real-Debrid') not in (None, 'disabled'):
+            cache_parts.append('RD ' + provider_status['Real-Debrid'].upper())
+        if provider_status.get('AllDebrid') not in (None, 'disabled'):
+            cache_parts.append('AD ' + provider_status['AllDebrid'].upper())
+        cache_counts_text = 'CACHE: ' + ('  |  '.join(cache_parts) if cache_parts else 'NO PROVIDERS ENABLED')
         self.total_summary = xbmcgui.ControlLabel(
-            summary_x + int(14 * self.sx), int(98 * self.sy), summary_w - int(28 * self.sx), int(42 * self.sy),
-            f"[B]TOTAL {total_found}[/B]   |   4K {counts['4K']}   |   1080p {counts['1080p']}   |   720p {counts['720p']}   |   {('RD CACHED ' + str(sum(1 for item in (all_streams if all_streams is not None else streams) if item.get('rd_cached') is True)) if cache_checked else 'RD CACHE UNKNOWN')}",
-            font='font13', textColor='FFFFFFFF', alignment=0
+            summary_x + int(14 * self.sx), int(94 * self.sy), summary_w - int(28 * self.sx), int(58 * self.sy),
+            f"[B]TOTAL {total_found}[/B]   |   4K {counts['4K']}   |   1080p {counts['1080p']}   |   720p {counts['720p']}[CR]{cache_counts_text}",
+            font='font12', textColor='FFFFFFFF', alignment=0
         )
         self.addControl(self.source_summary)
         self.addControl(self.total_summary)
@@ -1983,11 +2327,33 @@ def router():
     if action == 'auth_simkl':
         authorize_service('simkl', 'Simkl', 'simkl_token')
         return
+    if action == 'auth_wetrakr':
+        authorize_service('wetrakr', 'WeTrakr', 'wetrakr_token')
+        return
     if action == 'clear_cache':
         ctype = params.get('type', 'all')
         if ctype in ('tmdb', 'all'):
             clear_db_cache(optimize=(ctype == 'all'))
         xbmcgui.Dialog().notification('RyuStream Cache', f'Cleared ({ctype})', xbmcgui.NOTIFICATION_INFO, 3000)
+        return
+    if action == 'ask_next_episode':
+        tmdb_id = params.get('tmdb_id', '')
+        title = params.get('title', 'TV Show')
+        try:
+            season, episode = int(params.get('season', '1')), int(params.get('episode', '1'))
+        except ValueError:
+            return
+        if not xbmcgui.Dialog().yesno(
+            'Scrape Next Episode?',
+            f'{title}: scrape the next episode now? Selecting a stream will queue it after the current episode.'
+        ):
+            return
+        next_season, next_episode = RyuHomeWindow.get_next_episode(None, tmdb_id, season, episode)
+        li = xbmcgui.ListItem(label=title)
+        li.setProperty('tmdb_id', str(tmdb_id))
+        li.setProperty('media_type', 'tv')
+        win = RyuHomeWindow('ryu_home.xml', ADDON_PATH, 'Default', '1080i')
+        win.play_media_item(li, episode_override=(next_season, next_episode), queue_after_current=True)
         return
 
     win = RyuHomeWindow('ryu_home.xml', ADDON_PATH, 'Default', '1080i')

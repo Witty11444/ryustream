@@ -758,7 +758,7 @@
             <height>110</height>
             <aspectratio>keep</aspectratio>
             <fadetime>0</fadetime>
-            <texture>special://home/addons/plugin.video.ryustream/resources/media/support.png</texture>
+            <texture>special://home/addons/plugin.video.ryustream/resources/media/wetrakr.png</texture>
         </control>
         <control type="button" id="7009">
             <left>102</left>

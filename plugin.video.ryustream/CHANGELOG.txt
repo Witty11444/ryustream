@@ -1,0 +1,11 @@
+v3.4.36 (2026-12-01)
+- Added: Active Debrid provider badges ([RD], [AD], [TB], [PM]) on every stream link
+- Added: Watched indicators (checkmark) sync for Simkl and Trakt
+- Added: WeTrakr integration (QR Code login, Watchlist sync, and Watched status)
+- Added: Optional Auto-Start RyuStream when Kodi boots (first-run prompt & Settings toggle)
+- Improved: UI responsiveness and low-RAM stability for Android TV devices
+
+RyuStream 3.4.36
+
+- Check server cache for enabled TorBox and Premiumize accounts; confirmed hits appear first.
+- Run provider cache checks in the background to keep Kodi responsive.
