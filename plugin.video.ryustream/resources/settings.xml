@@ -76,5 +76,8 @@
         <setting id="next_episode_track_title" type="text" default="" visible="false"/>
         <setting id="next_episode_track_path" type="text" default="" visible="false"/>
         <setting id="next_episode_prompted_path" type="text" default="" visible="false"/>
+        <setting id="watched_track_tmdb_id" type="text" default="" visible="false"/>
+        <setting id="watched_track_media_type" type="text" default="" visible="false"/>
+        <setting id="watched_track_path" type="text" default="" visible="false"/>
     </category>
 </settings>

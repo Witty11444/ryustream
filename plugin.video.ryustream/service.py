@@ -1,8 +1,11 @@
+import os
+import sqlite3
 import time
 import urllib.parse
 
 import xbmc
 import xbmcaddon
+import xbmcvfs
 
 
 ADDON = xbmcaddon.Addon()
@@ -19,9 +22,68 @@ def _launch_on_kodi_start():
         xbmc.executebuiltin('RunAddon(plugin.video.ryustream)')
 
 
+def _mark_local_watched(tmdb_id, media_type):
+    if not tmdb_id or media_type not in ('movie', 'tv'):
+        return
+    profile = xbmcvfs.translatePath(ADDON.getAddonInfo('profile'))
+    if not xbmcvfs.exists(profile):
+        xbmcvfs.mkdirs(profile)
+    db_path = os.path.join(profile, 'ryustream_cache.db')
+    try:
+        conn = sqlite3.connect(db_path, timeout=15)
+        conn.execute('CREATE TABLE IF NOT EXISTS watched_history (media_type TEXT NOT NULL, tmdb_id TEXT NOT NULL, watched_at INTEGER NOT NULL, PRIMARY KEY (media_type, tmdb_id))')
+        conn.execute('INSERT OR REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)',
+                     (media_type, str(tmdb_id), int(time.time())))
+        conn.commit()
+        conn.close()
+        xbmc.log(f'[RyuStream] saved local watched item {media_type}:{tmdb_id}', xbmc.LOGINFO)
+    except Exception as exc:
+        xbmc.log(f'[RyuStream] could not save local watched item: {exc}', xbmc.LOGWARNING)
+
+
+class RyuPlayer(xbmc.Player):
+    def __init__(self):
+        super().__init__()
+        self.tracked_path = ''
+        self.tmdb_id = ''
+        self.media_type = ''
+
+    def onPlayBackStarted(self):
+        try:
+            self.tracked_path = self.getPlayingFile() or ''
+            self.tmdb_id = _setting('watched_track_tmdb_id')
+            self.media_type = _setting('watched_track_media_type')
+            expected_path = _setting('watched_track_path')
+            if self.tracked_path.lower().rstrip('/') != expected_path.lower().rstrip('/'):
+                self.tmdb_id = ''
+                self.media_type = ''
+        except Exception as exc:
+            xbmc.log(f'[RyuStream] watched playback start: {exc}', xbmc.LOGDEBUG)
+
+    def _save_if_completed(self, ended=False):
+        if not self.tmdb_id or not self.tracked_path:
+            return
+        try:
+            total = float(self.getTotalTime() or 0)
+            current = float(self.getTime() or 0)
+            if ended or (total > 0 and current / total >= 0.9):
+                _mark_local_watched(self.tmdb_id, self.media_type)
+                self.tmdb_id = ''
+                self.media_type = ''
+                self.tracked_path = ''
+        except Exception as exc:
+            xbmc.log(f'[RyuStream] watched playback finish: {exc}', xbmc.LOGDEBUG)
+
+    def onPlayBackEnded(self):
+        self._save_if_completed(ended=True)
+
+    def onPlayBackStopped(self):
+        self._save_if_completed()
+
+
 def _monitor_next_episode():
     monitor = xbmc.Monitor()
-    player = xbmc.Player()
+    player = RyuPlayer()
     last_path = ''
     while not monitor.abortRequested():
         try:

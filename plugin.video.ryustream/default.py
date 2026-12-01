@@ -46,6 +46,7 @@ def init_db():
         conn = sqlite3.connect(DB_PATH, timeout=15)
         c = conn.cursor()
         c.execute('CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, data TEXT, expires INTEGER)')
+        c.execute('CREATE TABLE IF NOT EXISTS watched_history (media_type TEXT NOT NULL, tmdb_id TEXT NOT NULL, watched_at INTEGER NOT NULL, PRIMARY KEY (media_type, tmdb_id))')
         conn.commit()
         conn.close()
 
@@ -147,6 +148,24 @@ def clear_watched_cache(service=None):
         conn.commit()
         conn.close()
 
+def get_local_watched_tmdb_ids(media_type):
+    if media_type not in ('movie', 'tv'):
+        return set()
+    init_db()
+    with DB_LOCK:
+        conn = sqlite3.connect(DB_PATH, timeout=15)
+        rows = conn.execute('SELECT tmdb_id FROM watched_history WHERE media_type = ?', (media_type,)).fetchall()
+        conn.close()
+    return {str(row[0]) for row in rows if row and row[0]}
+
+def is_item_watched(tmdb_id, media_type, synced_ids=None):
+    tmdb_id = str(tmdb_id or '')
+    if not tmdb_id:
+        return False
+    synced_ids = synced_ids if synced_ids is not None else get_watched_tmdb_ids(media_type)
+    return (tmdb_id in synced_ids
+            or tmdb_id in get_local_watched_tmdb_ids(media_type))
+
 def _watched_ids_from_response(payload, service, media_type):
     ids = set()
     key = 'movies' if media_type == 'movie' else 'shows'
@@ -205,6 +224,8 @@ def get_watched_tmdb_ids(media_type, force_refresh=False):
     return watched
 
 def set_video_info(li, title, year=0, rating=0.0, plot='', watched=False):
+    if watched:
+        li.setProperty('is_watched', 'true')
     try:
         tag = li.getVideoInfoTag()
         tag.setTitle(title)
@@ -1309,8 +1330,11 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             li.setProperty('year', year)
             li.setProperty('tmdb_id', str(item.get('id', '')))
             li.setProperty('media_type', m_type)
+            watched = is_item_watched(item.get('id'), m_type, watched_ids.get(m_type, set()))
+            if watched:
+                li.setProperty('is_watched', 'true')
             set_video_info(li, m_title, int(year) if year.isdigit() else 0, float(rating), plot,
-                           watched=str(item.get('id', '')) in watched_ids.get(m_type, set()))
+                           watched=watched)
             list_items.append(li)
 
         if list_items:
@@ -1618,8 +1642,11 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             except Exception as exc:
                 xbmc.log(f'[RyuStream] Could not attach SubMaker subtitles: {exc}', xbmc.LOGWARNING)
         play_li.setProperty('media_type', m_type)
+        play_li.setProperty('tmdb_id', str(tmdb_id or ''))
+        ADDON.setSetting('watched_track_tmdb_id', str(tmdb_id or ''))
+        ADDON.setSetting('watched_track_media_type', m_type)
+        ADDON.setSetting('watched_track_path', stream_url)
         if m_type == 'tv':
-            play_li.setProperty('tmdb_id', str(tmdb_id or ''))
             play_li.setProperty('season', str(season))
             play_li.setProperty('episode', str(episode))
         video_playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
@@ -1932,6 +1959,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
 
             pDlg.update(70, 'Loading Posters in Parallel...')
             built_cards = list()
+            watched_ids = {}
+            for watch_type in {entry[1] for entry in raw_entries if entry[1] in ('movie', 'tv')}:
+                watched_ids[watch_type] = get_watched_tmdb_ids(watch_type)
+                watched_ids[watch_type].update(get_local_watched_tmdb_ids(watch_type))
 
             def build_card(entry):
                 tid, mt, ftitle = entry
@@ -1951,7 +1982,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 li.setProperty('subtitle', f"TMDb {rating}   |   {year}")
                 li.setProperty('plot', plot)
                 li.setArt({'poster': poster, 'thumb': poster, 'icon': poster, 'fanart': fanart})
-                set_video_info(li, title, int(year) if year.isdigit() else 0, float(rating), plot)
+                watched = str(tid) in watched_ids.get(mt, set())
+                if watched:
+                    li.setProperty('is_watched', 'true')
+                set_video_info(li, title, int(year) if year.isdigit() else 0, float(rating), plot, watched=watched)
                 return li
 
             with ThreadPoolExecutor(max_workers=6) as ex:

@@ -2,6 +2,14 @@
 
 Updates are listed from newest to oldest. / บันทึกการอัปเดตเรียงจากเวอร์ชันล่าสุด
 
+## [3.4.37]
+
+### Added
+
+- Show a watched badge on watched movie and TV posters.
+- Mark home and cloud list items from Simkl, Trakt, or local watched history.
+- Save completed RyuStream playback to local watched history.
+
 ## [3.4.36]
 
 ### Updated
