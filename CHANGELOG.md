@@ -1,3 +1,9 @@
+v3.4.37 (2026-12-01)
+- Added: Visual watched badge (✓ WATCHED) directly on poster cards in custom WindowXML UI
+- Added: Automatic local watch history tracking in SQLite (works even with WeTrakr)
+- Fixed: Simkl and Trakt watched indicators sync across Home and Cloud Lists
+- Improved: Marked CocoScrapers strictly optional in repository metadata
+
 # RyuStream Changelog
 
 Updates are listed from newest to oldest. / บันทึกการอัปเดตเรียงจากเวอร์ชันล่าสุด

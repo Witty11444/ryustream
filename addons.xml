@@ -31,6 +31,11 @@
   </extension>
   <extension point="xbmc.service" library="service.py" start="login" />
   <extension point="xbmc.addon.metadata">
+    <news>v3.4.37:
+- Added visual watched badge on poster cards
+- Added local watch tracking (works with WeTrakr)
+- Fixed Simkl &amp; Trakt watched indicators sync
+- Made CocoScrapers strictly optional</news>
     <summary lang="en_GB">RyuStream - Lightweight Debrid &amp; Cloud Media Hub</summary>
     <description lang="en_GB">Fast, ultra-lightweight Kodi video addon with QR Device Auth, Internal Scrapers, and Multi-Debrid support.</description>
     <platform>all</platform>
