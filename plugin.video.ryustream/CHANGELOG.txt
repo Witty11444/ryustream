@@ -1,3 +1,7 @@
+v3.4.40 (2026-12-02)
+- Fixed: TorBox ([TB]) API v1 cache check, magnet resolution, and requestdl handling
+- Added: Detailed Debrid API error notifications and debug logging
+
 v3.4.39 (2026-12-02)
 - Restored the Buy Me a Coffee support card in Debrid Cloud with keyboard focus and QR access to the support page.
 

@@ -1,6 +1,6 @@
 # 🐉 RyuStream Kodi Repository
 
-Official Kodi Repository for **RyuStream (v3.4.39)** — Ultra-fast 4K Debrid Cloud & Media Hub.  
+Official Kodi Repository for **RyuStream (v3.4.40)** — Ultra-fast 4K Debrid Cloud & Media Hub.  
 รองรับการสตรีมความเร็วสูงระดับ 4K ผ่านบริการ Debrid และซิงก์รายการโปรดครบวงจร
 
 **Version history / ประวัติการอัปเดต:** [CHANGELOG.md](CHANGELOG.md)

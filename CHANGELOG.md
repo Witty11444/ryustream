@@ -2,6 +2,13 @@ v3.4.38 (2026-12-02)
 - Fixed: TorBox ([TB]) cache check and stream link resolution error
 - Improved: Debrid resolver error handling and stability
 
+## [3.4.40] - 2026-12-02
+
+### Fixed & Improved
+- Verified and fully aligned TorBox cache check (`/torrents/checkcached` with `?hash=...&format=object` and `Authorization: Bearer <token>`) and link resolution pipeline (`/torrents/createtorrent` -> `/torrents/mylist` -> `/torrents/requestdl`) with TorBox API v1.
+- Enhanced TorBox API error handling: API `detail` messages are now clearly displayed on Kodi screen and logged to `xbmc.log`.
+- Updated add-on version to 3.4.40.
+
 ## [3.4.39] - 2026-12-02
 
 ### Added

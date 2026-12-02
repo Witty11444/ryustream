@@ -404,10 +404,16 @@ def resolve_debrid_magnet(magnet_uri):
             create_response.raise_for_status()
             create_data = create_response.json()
             if not isinstance(create_data, dict) or create_data.get('success') is False:
-                raise RuntimeError((create_data.get('detail') or create_data.get('error') or 'TorBox could not add this torrent') if isinstance(create_data, dict) else 'Invalid TorBox response')
+                detail_msg = str((create_data.get('detail') or create_data.get('error') or create_data.get('message') or 'TorBox could not add this torrent') if isinstance(create_data, dict) else 'Invalid TorBox response')
+                xbmc.log(f'[RyuStream] TorBox createtorrent error: {detail_msg}', xbmc.LOGERROR)
+                xbmcgui.Dialog().notification('TorBox Error', detail_msg[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
+                raise RuntimeError(detail_msg)
             tid = (create_data.get('data') or {}).get('torrent_id')
             if not tid:
-                raise RuntimeError('TorBox did not return a torrent ID')
+                detail_msg = 'TorBox did not return a torrent ID'
+                xbmc.log(f'[RyuStream] TorBox createtorrent error: {detail_msg}', xbmc.LOGERROR)
+                xbmcgui.Dialog().notification('TorBox Error', detail_msg, xbmcgui.NOTIFICATION_ERROR, 5000)
+                raise RuntimeError(detail_msg)
 
             video_exts = ('.mkv', '.mp4', '.avi', '.mov', '.ts', '.m2ts', '.webm')
             torrent_info = {}
@@ -418,7 +424,10 @@ def resolve_debrid_magnet(magnet_uri):
                 info_response.raise_for_status()
                 info_data = info_response.json()
                 if isinstance(info_data, dict) and info_data.get('success') is False:
-                    raise RuntimeError(info_data.get('detail') or info_data.get('error') or 'TorBox could not read torrent files')
+                    detail_msg = str(info_data.get('detail') or info_data.get('error') or info_data.get('message') or 'TorBox could not read torrent files')
+                    xbmc.log(f'[RyuStream] TorBox mylist error: {detail_msg}', xbmc.LOGERROR)
+                    xbmcgui.Dialog().notification('TorBox Error', detail_msg[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
+                    raise RuntimeError(detail_msg)
                 torrent_info = info_data.get('data') if isinstance(info_data, dict) else None
                 torrent_info = torrent_info if isinstance(torrent_info, dict) else {}
                 files = torrent_info.get('files') or []
@@ -440,7 +449,10 @@ def resolve_debrid_magnet(magnet_uri):
             except ValueError:
                 link_data = link_response.text.strip()
             if isinstance(link_data, dict) and link_data.get('success') is False:
-                raise RuntimeError(link_data.get('detail') or link_data.get('error') or 'TorBox could not create a playback link')
+                detail_msg = str(link_data.get('detail') or link_data.get('error') or link_data.get('message') or 'TorBox could not create a playback link')
+                xbmc.log(f'[RyuStream] TorBox requestdl error: {detail_msg}', xbmc.LOGERROR)
+                xbmcgui.Dialog().notification('TorBox Error', detail_msg[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
+                raise RuntimeError(detail_msg)
             stream_url = (link_data.get('data') if isinstance(link_data, dict) else link_data)
             if isinstance(stream_url, dict):
                 stream_url = stream_url.get('url') or stream_url.get('download') or stream_url.get('link')
