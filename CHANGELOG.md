@@ -2,6 +2,11 @@ v3.4.38 (2026-12-02)
 - Fixed: TorBox ([TB]) cache check and stream link resolution error
 - Improved: Debrid resolver error handling and stability
 
+## [3.4.39] - 2026-12-02
+
+### Added
+- Restored the Buy Me a Coffee card in Debrid Cloud, including keyboard focus and a QR code to https://buymeacoffee.com/ryustream.
+
 ## [3.4.38] - 2026-12-02
 
 ### Fixed

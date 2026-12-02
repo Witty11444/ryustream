@@ -874,6 +874,15 @@
             <fadetime>0</fadetime>
             <texture>special://home/addons/plugin.video.ryustream/resources/media/wetrakr.png</texture>
         </control>
+        <control type="image" id="7017">
+            <left>1122</left>
+            <top>765</top>
+            <width>110</width>
+            <height>110</height>
+            <aspectratio>keep</aspectratio>
+            <fadetime>0</fadetime>
+            <texture>special://home/addons/plugin.video.ryustream/resources/media/support.png</texture>
+        </control>
         <control type="button" id="7009">
             <left>102</left>
             <top>290</top>
@@ -1006,9 +1015,26 @@
             <texturefocus>special://home/addons/plugin.video.ryustream/resources/media/provider_focus.png</texturefocus>
             <animation effect="zoom" start="100" end="106" time="100" center="auto">Focus</animation>
             <onleft>7015</onleft>
-            <onright>7016</onright>
+            <onright>7018</onright>
             <onup>7012</onup>
             <ondown>7016</ondown>
+        </control>
+        <control type="button" id="7018">
+            <left>1122</left>
+            <top>765</top>
+            <width>110</width>
+            <height>110</height>
+            <label />
+            <font>font10</font>
+            <textcolor>00FFFFFF</textcolor>
+            <focusedcolor>00FFFFFF</focusedcolor>
+            <texturenofocus />
+            <texturefocus>special://home/addons/plugin.video.ryustream/resources/media/provider_focus.png</texturefocus>
+            <animation effect="zoom" start="100" end="106" time="100" center="auto">Focus</animation>
+            <onleft>7016</onleft>
+            <onright>7018</onright>
+            <onup>7012</onup>
+            <ondown>7018</ondown>
         </control>
     </controls>
 </window>

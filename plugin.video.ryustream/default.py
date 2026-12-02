@@ -1336,7 +1336,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         self.set_provider_logos_visible(enabled)
 
     def set_provider_logos_visible(self, visible):
-        for control_id in range(7001, 7017):
+        for control_id in range(7001, 7019):
             try:
                 self.getControl(control_id).setVisible(visible)
             except Exception:
@@ -1474,8 +1474,8 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         media_dir = MEDIA_PATH
 
         def make_card(srv_id, name, setting_id, img_name, is_key=False):
-            val = ADDON.getSetting(setting_id).strip()
-            status = "CONNECTED" if val else ("Enter API Key" if is_key else "Scan QR Code")
+            val = ADDON.getSetting(setting_id).strip() if setting_id else ''
+            status = 'Open support page' if srv_id == 'support' else ("CONNECTED" if val else ("Enter API Key" if is_key else "Scan QR Code"))
             icon_p = os.path.join(media_dir, img_name)
             li = xbmcgui.ListItem(label=name, label2=status)
             li.setProperty('srv_id', srv_id)
@@ -1494,12 +1494,13 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             make_card('premiumize', 'Premiumize', 'pm_apikey', 'premiumize.png')
         ]
 
-        # แถวที่ 2 (5002): Watchlist Sync & Buy Me a Coffee (4 การ์ดเห็นพร้อมกันทันที)
+        # Row 2 (6002): Watchlist providers plus the Buy Me a Coffee support card.
         row2_cards = [
             make_card('trakt', 'Trakt', 'trakt_token', 'trakt.png'),
             make_card('simkl', 'Simkl', 'simkl_token', 'simkl.png'),
             make_card('mdblist', 'MDBList', 'mdblist_apikey', 'mdblist.png', is_key=True),
-            make_card('wetrakr', 'WeTrakr', 'wetrakr_token', 'wetrakr.png')
+            make_card('wetrakr', 'WeTrakr', 'wetrakr_token', 'wetrakr.png'),
+            make_card('support', 'Buy Me a Coffee', '', 'support.png')
         ]
 
         self.getControl(603).setLabel("Debrid Cloud Providers  •  Scan QR Code to Authorize")
@@ -1507,7 +1508,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         p1.reset()
         p1.addItems(row1_cards)
 
-        self.getControl(604).setLabel("Watchlist Sync (Trakt • Simkl • MDBList • WeTrakr)")
+        self.getControl(604).setLabel("Watchlist Sync & Support (Trakt • Simkl • MDBList • WeTrakr)")
         p2 = self.getControl(6002)
         p2.reset()
         p2.addItems(row2_cards)
@@ -2119,6 +2120,8 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 self.open_settings_menu()
             elif controlId == 909:
                 self.close()
+            elif controlId == 7018:
+                self.handle_auth_click('support', 'Buy Me a Coffee', '')
             elif 7001 <= controlId <= 7016:
                 providers = [
                     ('alldebrid', 'AllDebrid', 'ad_apikey'),
