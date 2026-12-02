@@ -399,15 +399,63 @@ def resolve_debrid_magnet(magnet_uri):
     if tb_key:
         try:
             headers = {'Authorization': f'Bearer {tb_key}'}
-            r1 = SESSION.post("https://" + "api.torbox.app/v1/api/torrents/createtorrent", data={'magnet': magnet_uri}, headers=headers, timeout=12).json()
-            tid = r1.get('data', {}).get('torrent_id')
-            if tid:
-                xbmc.sleep(1000)
-                r2 = SESSION.get("https://" + "api.torbox.app/v1/api/torrents/requestdl", params={'token': tb_key, 'torrent_id': tid, 'file_id': 0, 'zip_link': 'false'}, timeout=12).json()
-                if r2.get('data'):
-                    return r2['data']
-        except Exception:
-            pass
+            tb_base = 'https://api.torbox.app/v1/api'
+            create_response = SESSION.post(f'{tb_base}/torrents/createtorrent', data={'magnet': magnet_uri}, headers=headers, timeout=15)
+            create_response.raise_for_status()
+            create_data = create_response.json()
+            if not isinstance(create_data, dict) or create_data.get('success') is False:
+                raise RuntimeError((create_data.get('detail') or create_data.get('error') or 'TorBox could not add this torrent') if isinstance(create_data, dict) else 'Invalid TorBox response')
+            tid = (create_data.get('data') or {}).get('torrent_id')
+            if not tid:
+                raise RuntimeError('TorBox did not return a torrent ID')
+
+            video_exts = ('.mkv', '.mp4', '.avi', '.mov', '.ts', '.m2ts', '.webm')
+            torrent_info = {}
+            video_files = []
+            for _ in range(8):
+                xbmc.sleep(750)
+                info_response = SESSION.get(f'{tb_base}/torrents/mylist', params={'id': tid, 'bypass_cache': 'true'}, headers=headers, timeout=10)
+                info_response.raise_for_status()
+                info_data = info_response.json()
+                if isinstance(info_data, dict) and info_data.get('success') is False:
+                    raise RuntimeError(info_data.get('detail') or info_data.get('error') or 'TorBox could not read torrent files')
+                torrent_info = info_data.get('data') if isinstance(info_data, dict) else None
+                torrent_info = torrent_info if isinstance(torrent_info, dict) else {}
+                files = torrent_info.get('files') or []
+                video_files = [item for item in files if str(item.get('short_name') or item.get('name') or item.get('path') or '').lower().endswith(video_exts) and item.get('id') is not None]
+                if video_files:
+                    break
+            if not video_files:
+                raise RuntimeError(f"TorBox has no playable video file yet (status: {torrent_info.get('download_state', 'unknown')})")
+
+            best_file = max(video_files, key=lambda item: int(item.get('size', 0) or 0))
+            link_response = SESSION.get(
+                f'{tb_base}/torrents/requestdl',
+                params={'token': tb_key, 'torrent_id': tid, 'file_id': best_file['id'], 'redirect': 'false'},
+                timeout=12
+            )
+            link_response.raise_for_status()
+            try:
+                link_data = link_response.json()
+            except ValueError:
+                link_data = link_response.text.strip()
+            if isinstance(link_data, dict) and link_data.get('success') is False:
+                raise RuntimeError(link_data.get('detail') or link_data.get('error') or 'TorBox could not create a playback link')
+            stream_url = (link_data.get('data') if isinstance(link_data, dict) else link_data)
+            if isinstance(stream_url, dict):
+                stream_url = stream_url.get('url') or stream_url.get('download') or stream_url.get('link')
+            if isinstance(stream_url, str) and stream_url.startswith('http'):
+                xbmcgui.Dialog().notification('TorBox', 'Stream link ready', xbmcgui.NOTIFICATION_INFO, 3500)
+                return stream_url
+            raise RuntimeError('TorBox returned no playable link')
+        except Exception as e:
+            status_code = getattr(getattr(e, 'response', None), 'status_code', None)
+            safe_error = f'TorBox API returned HTTP {status_code}' if status_code else str(e)[:90]
+            xbmc.log(f'[RyuStream] TorBox resolve failed: {type(e).__name__}: {safe_error}', xbmc.LOGWARNING)
+            if status_code == 401:
+                xbmcgui.Dialog().notification('TorBox', 'API key invalid. Reauthorize in Debrid Cloud.', xbmcgui.NOTIFICATION_ERROR, 6000)
+            else:
+                xbmcgui.Dialog().notification('TorBox', safe_error + ' - trying next provider', xbmcgui.NOTIFICATION_WARNING, 4500)
 
     return None
 
@@ -1842,7 +1890,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             choices.append('[MDBList] Watchlist & Custom Lists')
             actions.append(('mdblist', 'all'))
         if wetrakr_tok:
-            choices.append('[WeTrakr] Watchlist / History')
+            choices.append('[WeTrakr] Watched History API Status')
             actions.append(('wetrakr', 'watchlist'))
 
         if not choices:
@@ -1859,7 +1907,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         if prov == 'wetrakr':
             xbmcgui.Dialog().notification(
                 'WeTrakr',
-                'Official API does not currently expose watch history to third-party add-ons.',
+                'WeTrakr does not expose watched history to add-ons. RyuStream uses local playback history, Trakt, and Simkl for watched badges.',
                 xbmcgui.NOTIFICATION_WARNING, 5000
             )
             return

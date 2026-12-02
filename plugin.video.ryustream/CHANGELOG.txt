@@ -1,3 +1,8 @@
+v3.4.38 (2026-12-02)
+- Fixed TorBox playback link resolution by selecting the actual video file ID from the user's torrent list.
+- Added visible TorBox API errors when a transfer or playback link cannot be resolved.
+- Clarified that WeTrakr does not expose watched history; RyuStream watched badges use local playback history, Trakt, and Simkl.
+
 v3.4.37 (2026-12-01)
 - Added: Visual watched badge (✓ WATCHED) directly on poster cards in custom WindowXML UI
 - Added: Automatic local watch history tracking in SQLite (works even with WeTrakr)

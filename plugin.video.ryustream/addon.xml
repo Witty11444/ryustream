@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.37" provider-name="RyuStream">
+<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.38" provider-name="RyuStream">
   <requires>
     <import addon="xbmc.python" version="3.0.0" />
     <import addon="script.module.requests" version="2.22.0" />
@@ -10,11 +10,9 @@
   </extension>
   <extension point="xbmc.service" library="service.py" start="login" />
   <extension point="xbmc.addon.metadata">
-    <news>v3.4.37:
-- Added visual watched badge on poster cards
-- Added local watch tracking (works with WeTrakr)
-- Fixed Simkl &amp; Trakt watched indicators sync
-- Made CocoScrapers strictly optional</news>
+    <news>v3.4.38:
+- Fixed TorBox ([TB]) cache check &amp; stream link resolution
+- Improved Debrid resolver stability</news>
     <summary lang="en_GB">RyuStream - Lightweight Debrid &amp; Cloud Media Hub</summary>
     <description lang="en_GB">Fast, ultra-lightweight Kodi video addon with QR Device Auth, Internal Scrapers, and Multi-Debrid support.</description>
     <platform>all</platform>
