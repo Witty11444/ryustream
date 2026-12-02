@@ -1,0 +1,14 @@
+Traceback (most recent call last):
+                                                     File "C:\Users\u937\AppData\Roaming\Kodi\addons\plugin.video.ryustream\default.py", line 886, in <module>
+                                                       router()
+                                                     File "C:\Users\u937\AppData\Roaming\Kodi\addons\plugin.video.ryustream\default.py", line 880, in router
+                                                       win = RyuStreamWindow('ryu_home.xml', ADDON_PATH, 'Default', '1080i')
+                                                   NameError: name 'RyuStreamWindow' is not defined
+                                                   -->End of Python script error report<--
+                                                   
+2026-11-25 20:11:12.372 T:10904   error <general>: XFILE::CDirectory::GetDirectory - Error getting plugin://plugin.video.ryustream/
+2026-11-25 20:11:12.387 T:9832    error <general>: CGUIMediaWindow::GetDirectory(plugin://plugin.video.ryustream/) failed
+2026-11-25 20:11:22.318 T:6024     info <general>: >> POV <<: Debrid Account Expiry Notification Service Starting
+2026-11-25 20:11:22.319 T:6024     info <general>: >> POV <<: Debrid Account Expiry Notification Service Finished
+2026-11-25 20:11:25.071 T:6756     info <general>: ###Red Light###: TraktMonitor Service Update Not Run. No Current Trakt Account - Next Update in 60 minutes...
+2026-11-25 20:11:25.153 T:13588    info <general>: ###Red Light###: Simkl 

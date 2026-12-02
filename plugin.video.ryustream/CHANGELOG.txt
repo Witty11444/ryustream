@@ -1,0 +1,24 @@
+v3.4.39 (2026-12-02)
+- Restored the Buy Me a Coffee support card in Debrid Cloud with keyboard focus and QR access to the support page.
+
+v3.4.38 (2026-12-02)
+- Fixed TorBox playback link resolution by selecting the actual video file ID from the user's torrent list.
+- Added visible TorBox API errors when a transfer or playback link cannot be resolved.
+- Clarified that WeTrakr does not expose watched history; RyuStream watched badges use local playback history, Trakt, and Simkl.
+
+v3.4.37 (2026-12-01)
+- Added: Visual watched badge (✓ WATCHED) directly on poster cards in custom WindowXML UI
+- Added: Automatic local watch history tracking in SQLite (works even with WeTrakr)
+- Fixed: Simkl and Trakt watched indicators sync across Home and Cloud Lists
+- Improved: Marked CocoScrapers strictly optional in repository metadata
+
+RyuStream 3.4.37
+
+- Add watched badges to movie and TV poster cards.
+- Apply Simkl, Trakt, and local watched history to home and cloud list cards.
+- Save completed RyuStream playback to local watched history.
+
+RyuStream 3.4.36
+
+- Check server cache for enabled TorBox and Premiumize accounts; confirmed hits appear first.
+- Run provider cache checks in the background to keep Kodi responsive.

@@ -1,0 +1,85 @@
+=== METHODS IN default.py ===
+def get_tmdb_key():
+def init_db():
+def get_cache(key):
+def set_cache(key, data, ttl=86400):
+def fetch_tmdb(endpoint, extra_params=None):
+def get_imdb_id(tmdb_id, media_type='movie'):
+def resolve_debrid_magnet(magnet_uri):
+def search_internal_streams(imdb_id, media_type='movie', season=1, episode=1, quality_filter='All'):
+def __init__(self, title, qr_target_url, display_url, pin_code):
+def __init__(self, *args, **kwargs):
+def onInit(self):
+def update_quality_button(self):
+def populate_row(self, panel_id, label_id, endpoint, title, extra_params=None):
+def load_default_rows(self):
+def load_authorize_cards(self):
+def handle_auth_click(self, srv_id, name, setting_id):
+def play_media_item(self, li):
+def select_quality_filter(self):
+def open_more_menu(self):
+def handle_more_tile(self, act):
+def onClick(self, controlId):
+def onAction(self, action):
+def router():
+
+=== CONTROLS IN ryu_home.xml ===
+<controls>
+<control type="image">
+<control type="image" id="101">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="label">
+<control type="grouplist" id="9000">
+<control type="button" id="901">
+<control type="button" id="904">
+<control type="button" id="902">
+<control type="button" id="910">
+<control type="button" id="909">
+<control type="label" id="102">
+<control type="group">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="label">
+<control type="label">
+<control type="textbox">
+<control type="grouplist" id="8000">
+<control type="group">
+<control type="label" id="103">
+<control type="panel" id="5001">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="label">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="label">
+<control type="group">
+<control type="label" id="104">
+<control type="panel" id="5002">
+<control type="image">
+<control type="image">
+<control type="label">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="label">
+<control type="group">
+<control type="label" id="105">
+<control type="panel" id="5003">
+<control type="image">
+<control type="image">
+<control type="label">
+<control type="image">
+<control type="image">
+<control type="image">
+<control type="label">
