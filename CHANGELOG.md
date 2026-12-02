@@ -2,6 +2,13 @@ v3.4.38 (2026-12-02)
 - Fixed: TorBox ([TB]) cache check and stream link resolution error
 - Improved: Debrid resolver error handling and stability
 
+## [3.4.41] - 2026-12-02
+
+### Added / Improved
+- **Auto-Fallback Source Playback**: When selecting a stream source whose link fails to resolve (HTTP 403, uncached, or invalid link), RyuStream now displays a brief notification ("Link failed, trying next source...") and automatically falls back to resolve and play the next available source in the list (up to 5 subsequent sources).
+- **TorBox API v1 Fixes (HTTP 403)**: Added proper `User-Agent` headers (`RyuStream/3.4.40+`) and verified endpoint token verification for TorBox v1 API (`createtorrent`, `mylist`, `requestdl`) to prevent HTTP 403 Forbidden errors.
+
+
 ## [3.4.40] - 2026-12-02
 
 ### Fixed & Improved
