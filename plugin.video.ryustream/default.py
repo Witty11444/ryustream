@@ -1061,10 +1061,14 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             if current_credential:
                 confirmed = xbmcgui.Dialog().yesno(
                     f"Reauthorize {name}?",
-                    f"{name} is already connected. Reauthorize and replace the saved credential?"
+                    f"{name} is already connected. Do you want to authorize again and disconnect/replace the old account?"
                 )
                 if not confirmed:
                     return
+                # Clear existing credential so it disconnects/resets the old auth before new auth
+                ADDON.setSetting(setting_id, '')
+                if on_success:
+                    on_success()
 
         if srv_id in ('support', 'coffee'):
             coffee_url = "https://" + "buymeacoffee.com" + "/ryustream"
@@ -2266,15 +2270,16 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
             external_text = ' / '.join(source_tags['external'])
             other_text = ' / '.join(source_tags['other'])
             source_text = internal_text or external_text or other_text or '[COLOR FFCBD5E1]SCRAPER / UNKNOWN[/COLOR]'
+            # แยกป้ายสถานะแคชและ provider ออกคนละบรรทัด (line1 สำหรับ quality, source และ cached status ส่วน line2 หรือ provider_tag แยกอิสระ)
             cache_hits = stream.get('server_cached_by', [])
             cache_tag = ('  |  [COLOR FF65D98A][B]' + ' + '.join(cache_hits) + ' CACHED[/B][/COLOR]') if cache_hits else ''
             if not cache_hits and stream.get('rd_account_cached'):
                 cache_tag = '  |  [COLOR FF65D98A][B]RD ACCOUNT CACHED[/B][/COLOR]'
-            provider_tag = ('  |  ' + ' '.join(self.provider_badges)) if self.provider_badges else ''
+            
             size, container, video, hdr, audio, channels = stream_detail_fields(stream)
-            line1 = f'{quality_tag}  |  {source_text}{cache_tag}{provider_tag}'
-            line2 = f'SIZE: {size}  |  FILE: {container}  |  VIDEO: {video}  |  HDR: {hdr}'
-            line3 = f'AUDIO: {audio}  |  CHANNELS: {channels}  |  {stream_name}'
+            line1 = f'{quality_tag}  |  {source_text}{cache_tag}'
+            line2 = f'PROVIDERS: ' + '  '.join(self.provider_badges) if self.provider_badges else f'SIZE: {size}  |  FILE: {container}  |  VIDEO: {video}  |  HDR: {hdr}'
+            line3 = f'SIZE: {size}  |  FILE: {container}  |  VIDEO: {video}  |  HDR: {hdr}  |  AUDIO: {audio}  |  CHANNELS: {channels}  |  {stream_name}'
             label = f'{line1}[CR]{line2}[CR]{line3}'
             item = xbmcgui.ListItem(label=label[:500])
             self.list_items.append(item)
