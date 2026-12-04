@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addons>
-<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.43" provider-name="RyuStream">
+<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.52" provider-name="RyuStream">
   <requires>
     <import addon="xbmc.python" version="3.0.0" />
     <import addon="script.module.requests" version="2.22.0" />
@@ -11,7 +11,47 @@
   </extension>
   <extension point="xbmc.service" library="service.py" start="login" />
   <extension point="xbmc.addon.metadata">
-    <news>v3.4.43:
+    <news>v3.4.52:
+- Cache summary shows cached/checked counts separately for AD, RD, TB, and PM
+- Disabled, unauthorized, and failed provider checks have clear status labels
+- Fixed AllDebrid cache checks to POST hashes using BetterPOV's API format
+- Real-Debrid cache checks now use the account instant-availability endpoint, with Torrentio and DMM checks as fallbacks
+- Fixed TorBox cache checks to use BetterPOV's POST JSON format
+
+v3.4.51:
+- Fixed TorBox torrent creation to use the required multipart/form-data request format
+- TorBox HTTP errors now include the API's detail when available, including 403 account or plan restrictions
+
+v3.4.50:
+- Fixed playback handoff to start the resolved URL directly with its Kodi ListItem, following BetterPOV
+- Kept the video playlist populated for next-episode queueing
+
+v3.4.49:
+- Playback fallback exhausts the selected provider's sources before trying the next provider
+- Resolution attempts update the progress dialog without repeated provider error popups
+
+v3.4.48:
+- External scraping now uses Kodi's translated addons path and reports when CocoScrapers is unavailable
+- Provider-labeled cached rows fall back to other enabled Debrid providers if the selected provider cannot resolve the link
+- Updated the scraper default to Hybrid for new installations
+
+v3.4.47:
+- Provider rows now use the simpler CACHED / AD and UNCACHED / TB labels
+- Cache API failures remain visible in the summary so UNCACHED is not mistaken for a confirmed check
+
+v3.4.46:
+- Each authorized provider now has its own row labeled CACHED / AD, UNCACHED / RD, and so on
+- Selecting a provider row resolves the stream through that named provider
+
+v3.4.45:
+- Fixed stream rows showing every configured provider together; each verified cached provider now has its own row and badge
+- Uncached streams no longer display misleading provider badges
+
+v3.4.44:
+- Cached hits now appear as separate AD, RD, TB, and PM source rows; sorted by provider, quality, and descending size
+- Added a non-mutating AllDebrid instant-availability check
+
+v3.4.43:
 - Fixed TorBox API v1 HTTP 403 error (multipart/form-data)
 - Added automatic fallback to try next source (up to 5 sources) if a link fails
 

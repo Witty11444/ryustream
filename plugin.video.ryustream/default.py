@@ -308,14 +308,31 @@ def get_imdb_id(tmdb_id, media_type='movie'):
         return res.get('imdb_id', '')
     except Exception:
         return ''
-def resolve_debrid_magnet(magnet_uri):
+def resolve_debrid_magnet(magnet_uri, preferred_provider=None, excluded_provider=None, quiet=False):
     ad_key = ADDON.getSetting('ad_apikey').strip() if ADDON.getSetting('enable_ad') != 'false' else ''
     rd_key = ADDON.getSetting('rd_apikey').strip() if ADDON.getSetting('enable_rd') != 'false' else ''
     pm_key = ADDON.getSetting('pm_apikey').strip() if ADDON.getSetting('enable_pm') != 'false' else ''
     tb_key = ADDON.getSetting('tb_apikey').strip() if ADDON.getSetting('enable_tb') != 'false' else ''
+    # Provider-specific picker rows must resolve through the provider named on
+    # that row; otherwise a row labeled AD could silently play through RD/TB.
+    if preferred_provider:
+        ad_key = ad_key if preferred_provider == 'AD' else ''
+        rd_key = rd_key if preferred_provider == 'RD' else ''
+        tb_key = tb_key if preferred_provider == 'TB' else ''
+        pm_key = pm_key if preferred_provider == 'PM' else ''
+    elif excluded_provider:
+        if excluded_provider == 'AD':
+            ad_key = ''
+        elif excluded_provider == 'RD':
+            rd_key = ''
+        elif excluded_provider == 'TB':
+            tb_key = ''
+        elif excluded_provider == 'PM':
+            pm_key = ''
 
     # 2. Real-Debrid Resolver (แก้ไข Path เต็ม + เลือกไฟล์วิดีโอใหญ่สุดอัตโนมัติ)
     if rd_key:
+        tid = None
         try:
             headers = {'Authorization': f'Bearer {rd_key}'}
             rd_base = 'https://api.real-debrid.com/rest/1.0'
@@ -325,42 +342,56 @@ def resolve_debrid_magnet(magnet_uri):
             tid = add_data.get('id')
             if not tid:
                 raise RuntimeError(add_data.get('error', 'Real-Debrid returned no torrent id'))
-            info_response = SESSION.get(f'{rd_base}/torrents/info/{tid}', headers=headers, timeout=20)
-            info_response.raise_for_status()
-            info = info_response.json()
-            video_exts = ('.mkv', '.mp4', '.avi', '.mov', '.ts', '.m2ts', '.webm')
-            video_files = [f for f in info.get('files', []) if str(f.get('path', '')).lower().endswith(video_exts)]
-            if not video_files:
-                raise RuntimeError('No supported video file found in Real-Debrid torrent')
-            best_file = max(video_files, key=lambda f: int(f.get('bytes', 0) or 0))
-            selection = SESSION.post(f'{rd_base}/torrents/selectFiles/{tid}', data={'files': str(best_file['id'])}, headers=headers, timeout=20)
+            selection = SESSION.post(f'{rd_base}/torrents/selectFiles/{tid}', data={'files': 'all'}, headers=headers, timeout=20)
             selection.raise_for_status()
-            for _ in range(15):
-                xbmc.sleep(1000)
+            video_exts = ('.mkv', '.mp4', '.avi', '.mov', '.ts', '.m2ts', '.webm')
+            info = {}
+            ready_files = []
+            for attempt in range(8):
+                if attempt:
+                    xbmc.sleep(500)
                 info_response = SESSION.get(f'{rd_base}/torrents/info/{tid}', headers=headers, timeout=20)
                 info_response.raise_for_status()
                 info = info_response.json()
                 links = info.get('links') or []
-                selected_files = [f for f in info.get('files', []) if int(f.get('selected', 0) or 0) == 1]
-                if links and selected_files:
-                    unlock_response = SESSION.post(f'{rd_base}/unrestrict/link', data={'link': links[0]}, headers=headers, timeout=20)
-                    unlock_response.raise_for_status()
-                    unlocked = unlock_response.json()
-                    if unlocked.get('download'):
-                        ready_message = 'Account cached file ready' if info.get('status') == 'downloaded' else 'Stream resolved and ready'
-                        xbmcgui.Dialog().notification('Real-Debrid', ready_message, xbmcgui.NOTIFICATION_INFO, 3500)
-                        return unlocked['download']
-                    raise RuntimeError(unlocked.get('error', 'Real-Debrid failed to unlock selected file'))
+                files = info.get('files') or []
+                # Real-Debrid returns links in selected-file order. Filter files
+                # first, matching BetterPOV, so unselected files cannot shift
+                # the file-to-link pairing.
+                selected_files = [file_info for file_info in files if int(file_info.get('selected', 0) or 0) == 1]
+                ready_files = [
+                    (file_info, link) for file_info, link in zip(selected_files, links)
+                    if str(file_info.get('path', '')).lower().endswith(video_exts) and link
+                ]
+                if ready_files:
+                    break
                 if info.get('status') in ('error', 'virus', 'magnet_error', 'dead'):
                     raise RuntimeError(f"Real-Debrid torrent status: {info.get('status')}")
-            raise RuntimeError(f"Torrent is not cached/ready (status: {info.get('status', 'unknown')})")
+            if ready_files:
+                _, best_link = max(ready_files, key=lambda pair: int(pair[0].get('bytes', 0) or 0))
+                unlock_response = SESSION.post(f'{rd_base}/unrestrict/link', data={'link': best_link}, headers=headers, timeout=20)
+                unlock_response.raise_for_status()
+                unlocked = unlock_response.json()
+                if unlocked.get('download'):
+                    ready_message = 'Account cached file ready' if info.get('status') == 'downloaded' else 'Stream resolved and ready'
+                    if not quiet:
+                        xbmcgui.Dialog().notification('Real-Debrid', ready_message, xbmcgui.NOTIFICATION_INFO, 3500)
+                    return unlocked['download']
+                raise RuntimeError(unlocked.get('error', 'Real-Debrid failed to unlock selected file'))
+            raise RuntimeError(f"No playable Real-Debrid video link (status: {info.get('status', 'unknown')})")
         except Exception as e:
             xbmc.log(f'[RyuStream] Real-Debrid resolve failed: {e}', xbmc.LOGWARNING)
+            if tid:
+                try:
+                    SESSION.delete(f'{rd_base}/torrents/delete/{tid}', headers=headers, timeout=8)
+                except Exception as cleanup_error:
+                    xbmc.log(f'[RyuStream] Real-Debrid failed-transfer cleanup: {type(cleanup_error).__name__}', xbmc.LOGDEBUG)
             status_code = getattr(getattr(e, 'response', None), 'status_code', None)
-            if status_code == 401:
+            if not quiet and status_code == 401:
                 xbmcgui.Dialog().notification('Real-Debrid', 'Authorization expired or invalid. Reauthorize in Debrid Cloud.', xbmcgui.NOTIFICATION_ERROR, 6500)
-            else:
-                xbmcgui.Dialog().notification('Real-Debrid', str(e)[:90] + ' - trying next provider', xbmcgui.NOTIFICATION_WARNING, 4500)
+            elif not quiet:
+                message = str(e)[:75] + (' - trying next provider' if not preferred_provider else '')
+                xbmcgui.Dialog().notification('Real-Debrid', message, xbmcgui.NOTIFICATION_WARNING, 4500)
 
     # 1. AllDebrid Resolver (URL เต็มครบถ้วน)
     if ad_key:
@@ -370,24 +401,44 @@ def resolve_debrid_magnet(magnet_uri):
             mags = r1.get('data', {}).get('magnets', list())
             if mags:
                 mag_id = mags[0].get('id')
-                u2 = "https://" + "api." + "alldebrid.com" + "/v4/magnet/status"
-                r2 = SESSION.get(u2, params={'agent': 'RyuStream', 'apikey': ad_key, 'id': mag_id}, timeout=12).json()
-                links = r2.get('data', {}).get('magnets', {}).get('links', list())
+                u2 = "https://" + "api." + "alldebrid.com" + "/v4.1/magnet/status"
+                magnet_status = {}
+                for attempt in range(8):
+                    r2 = SESSION.get(u2, params={'agent': 'RyuStream', 'apikey': ad_key, 'id': mag_id}, timeout=15).json()
+                    magnet_status = r2.get('data', {}).get('magnets', {})
+                    if magnet_status.get('completionDate'):
+                        break
+                    if attempt < 7:
+                        xbmc.sleep(500)
+                links = []
+                def _flatten_ad_files(nodes):
+                    for node in nodes or []:
+                        if not isinstance(node, dict):
+                            continue
+                        if 'e' in node:
+                            _flatten_ad_files(node.get('e'))
+                        else:
+                            links.append({'link': node.get('l') or node.get('link'), 'size': node.get('s') or node.get('size') or 0, 'name': node.get('n') or node.get('name') or node.get('filename') or ''})
+                _flatten_ad_files(magnet_status.get('files') or [])
+                video_exts = ('.mkv', '.mp4', '.avi', '.mov', '.ts', '.m2ts', '.webm')
+                links = [item for item in links if item.get('link') and str(item.get('name') or '').lower().endswith(video_exts)]
                 if links:
-                    best_link = max(links, key=lambda x: x.get('size', 0)).get('link')
+                    best_link = max(links, key=lambda x: int(x.get('size') or 0)).get('link')
                     u3 = "https://" + "api." + "alldebrid.com" + "/v4/link/unlock"
                     r3 = SESSION.get(u3, params={'agent': 'RyuStream', 'apikey': ad_key, 'link': best_link}, timeout=12).json()
                     stream_url = r3.get('data', {}).get('link')
                     if stream_url:
                         return stream_url
         except Exception as e:
-            xbmcgui.Dialog().notification('AllDebrid Error', str(e)[:60], xbmcgui.NOTIFICATION_ERROR, 4000)
+            xbmc.log(f'[RyuStream] AllDebrid resolve failed: {e}', xbmc.LOGWARNING)
+            if not quiet:
+                xbmcgui.Dialog().notification('AllDebrid Error', str(e)[:60], xbmcgui.NOTIFICATION_ERROR, 4000)
 
     # 3. Premiumize Resolver
     if pm_key:
         try:
             r1 = SESSION.post("https://" + "www.premiumize.me/api/transfer/directdl", data={'apikey': pm_key, 'src': magnet_uri}, timeout=15).json()
-            content = r1.get('content', list())
+            content = [item for item in r1.get('content', list()) if item.get('link') and str(item.get('path') or '').lower().endswith(('.mkv', '.mp4', '.avi', '.mov', '.ts', '.m2ts', '.webm'))]
             if content:
                 best = max(content, key=lambda x: x.get('size', 0))
                 if best.get('link'):
@@ -398,21 +449,37 @@ def resolve_debrid_magnet(magnet_uri):
     # 4. TorBox Resolver
     if tb_key:
         try:
-            headers = {'Authorization': f'Bearer {tb_key}'}
+            headers = {
+                'Authorization': f'Bearer {tb_key}',
+                'User-Agent': 'RyuStream/3.4.51 Kodi add-on',
+            }
             tb_base = 'https://api.torbox.app/v1/api'
-            create_response = SESSION.post(f'{tb_base}/torrents/createtorrent', data={'magnet': magnet_uri}, headers=headers, timeout=15)
+            create_response = SESSION.post(
+                f'{tb_base}/torrents/createtorrent',
+                # TorBox requires multipart/form-data for createtorrent.
+                # (None, value) sends normal form fields without fake filenames.
+                files={
+                    'magnet': (None, magnet_uri),
+                    'seed': (None, '3'),
+                    'allow_zip': (None, 'false'),
+                },
+                headers=headers,
+                timeout=15
+            )
             create_response.raise_for_status()
             create_data = create_response.json()
             if not isinstance(create_data, dict) or create_data.get('success') is False:
                 detail_msg = str((create_data.get('detail') or create_data.get('error') or create_data.get('message') or 'TorBox could not add this torrent') if isinstance(create_data, dict) else 'Invalid TorBox response')
                 xbmc.log(f'[RyuStream] TorBox createtorrent error: {detail_msg}', xbmc.LOGERROR)
-                xbmcgui.Dialog().notification('TorBox Error', detail_msg[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
+                if not quiet:
+                    xbmcgui.Dialog().notification('TorBox Error', detail_msg[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
                 raise RuntimeError(detail_msg)
             tid = (create_data.get('data') or {}).get('torrent_id')
             if not tid:
                 detail_msg = 'TorBox did not return a torrent ID'
                 xbmc.log(f'[RyuStream] TorBox createtorrent error: {detail_msg}', xbmc.LOGERROR)
-                xbmcgui.Dialog().notification('TorBox Error', detail_msg, xbmcgui.NOTIFICATION_ERROR, 5000)
+                if not quiet:
+                    xbmcgui.Dialog().notification('TorBox Error', detail_msg, xbmcgui.NOTIFICATION_ERROR, 5000)
                 raise RuntimeError(detail_msg)
 
             video_exts = ('.mkv', '.mp4', '.avi', '.mov', '.ts', '.m2ts', '.webm')
@@ -426,7 +493,8 @@ def resolve_debrid_magnet(magnet_uri):
                 if isinstance(info_data, dict) and info_data.get('success') is False:
                     detail_msg = str(info_data.get('detail') or info_data.get('error') or info_data.get('message') or 'TorBox could not read torrent files')
                     xbmc.log(f'[RyuStream] TorBox mylist error: {detail_msg}', xbmc.LOGERROR)
-                    xbmcgui.Dialog().notification('TorBox Error', detail_msg[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
+                    if not quiet:
+                        xbmcgui.Dialog().notification('TorBox Error', detail_msg[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
                     raise RuntimeError(detail_msg)
                 torrent_info = info_data.get('data') if isinstance(info_data, dict) else None
                 torrent_info = torrent_info if isinstance(torrent_info, dict) else {}
@@ -441,6 +509,7 @@ def resolve_debrid_magnet(magnet_uri):
             link_response = SESSION.get(
                 f'{tb_base}/torrents/requestdl',
                 params={'token': tb_key, 'torrent_id': tid, 'file_id': best_file['id'], 'redirect': 'false'},
+                # requestdl authenticates with the token query parameter.
                 timeout=12
             )
             link_response.raise_for_status()
@@ -451,23 +520,39 @@ def resolve_debrid_magnet(magnet_uri):
             if isinstance(link_data, dict) and link_data.get('success') is False:
                 detail_msg = str(link_data.get('detail') or link_data.get('error') or link_data.get('message') or 'TorBox could not create a playback link')
                 xbmc.log(f'[RyuStream] TorBox requestdl error: {detail_msg}', xbmc.LOGERROR)
-                xbmcgui.Dialog().notification('TorBox Error', detail_msg[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
+                if not quiet:
+                    xbmcgui.Dialog().notification('TorBox Error', detail_msg[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
                 raise RuntimeError(detail_msg)
             stream_url = (link_data.get('data') if isinstance(link_data, dict) else link_data)
             if isinstance(stream_url, dict):
                 stream_url = stream_url.get('url') or stream_url.get('download') or stream_url.get('link')
             if isinstance(stream_url, str) and stream_url.startswith('http'):
-                xbmcgui.Dialog().notification('TorBox', 'Stream link ready', xbmcgui.NOTIFICATION_INFO, 3500)
+                if not quiet:
+                    xbmcgui.Dialog().notification('TorBox', 'Stream link ready', xbmcgui.NOTIFICATION_INFO, 3500)
                 return stream_url
             raise RuntimeError('TorBox returned no playable link')
         except Exception as e:
-            status_code = getattr(getattr(e, 'response', None), 'status_code', None)
-            safe_error = f'TorBox API returned HTTP {status_code}' if status_code else str(e)[:90]
+            error_response = getattr(e, 'response', None)
+            status_code = getattr(error_response, 'status_code', None)
+            detail = ''
+            if error_response is not None:
+                try:
+                    error_data = error_response.json()
+                    if isinstance(error_data, dict):
+                        detail = str(error_data.get('detail') or error_data.get('error') or error_data.get('message') or '')
+                except Exception:
+                    detail = str(getattr(error_response, 'text', '') or '').strip()
+            safe_error = f'TorBox HTTP {status_code}' if status_code else str(e)[:90]
+            if detail:
+                safe_error += f': {detail[:100]}'
+            elif status_code == 403:
+                safe_error += ': access denied by TorBox (account permission/plan or request format)'
             xbmc.log(f'[RyuStream] TorBox resolve failed: {type(e).__name__}: {safe_error}', xbmc.LOGWARNING)
-            if status_code == 401:
+            if not quiet and status_code == 401:
                 xbmcgui.Dialog().notification('TorBox', 'API key invalid. Reauthorize in Debrid Cloud.', xbmcgui.NOTIFICATION_ERROR, 6000)
-            else:
-                xbmcgui.Dialog().notification('TorBox', safe_error + ' - trying next provider', xbmcgui.NOTIFICATION_WARNING, 4500)
+            elif not quiet:
+                message = safe_error + (' - trying next provider' if not preferred_provider else '')
+                xbmcgui.Dialog().notification('TorBox', message, xbmcgui.NOTIFICATION_WARNING, 4500)
 
     return None
 
@@ -558,7 +643,9 @@ def _provider_hash_cache(provider, token, hashes, check_func):
     """Use a short-lived per-account cache so repeated scrapes avoid extra API calls."""
     token_key = hashlib.sha1(token.encode('utf-8')).hexdigest()[:12]
     hash_key = hashlib.sha1(','.join(hashes).encode('ascii', 'ignore')).hexdigest()[:12]
-    cache_key = 'server_cache_v1_%s_%s_%s' % (provider, token_key, hash_key)
+    # Bump namespace when request/response parsing changes so old false results
+    # from earlier cache-check implementations cannot hide newly found hits.
+    cache_key = 'server_cache_v2_%s_%s_%s' % (provider, token_key, hash_key)
     cached = get_cache(cache_key)
     if isinstance(cached, dict):
         return cached
@@ -571,35 +658,24 @@ def _torbox_cache_check(token, hashes):
     result = {}
     headers = {'Authorization': 'Bearer ' + token}
     url = 'https://api.torbox.app/v1/api/torrents/checkcached'
-    def is_available(value):
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, (list, tuple)):
-            return bool(value)
-        if isinstance(value, dict):
-            for key in ('cached', 'availability', 'files', 'items'):
-                if key in value:
-                    return is_available(value[key])
-            return str(value.get('status', '')).lower() in ('cached', 'ready', 'completed')
-        return bool(value)
-    # TorBox documents roughly 100 hashes per request; keep URLs small for TV boxes.
+    # Match BetterPOV's v1 request shape: POST a JSON hash list and request
+    # list-format results. Sending repeated GET query parameters returns an
+    # incompatible response on some TorBox API versions.
     for start in range(0, len(hashes), 80):
         batch = hashes[start:start + 80]
-        response = SESSION.get(url, params=[('hash', value) for value in batch] + [('format', 'object')], headers=headers, timeout=15)
+        response = SESSION.post(url, params={'format': 'list'}, json={'hashes': batch}, headers=headers, timeout=15)
         response.raise_for_status()
         payload = response.json()
-        data = payload.get('data', payload) if isinstance(payload, dict) else payload
+        if not isinstance(payload, dict) or payload.get('success') is False:
+            raise RuntimeError((payload.get('error') if isinstance(payload, dict) else 'Invalid TorBox response') or 'TorBox cache check failed')
+        data = payload.get('data') or []
         if isinstance(data, dict):
-            for info_hash, value in data.items():
-                result[normalize_btih(info_hash)] = is_available(value)
-        elif isinstance(data, list):
-            for i, value in enumerate(data[:len(batch)]):
-                if isinstance(value, dict):
-                    info_hash = value.get('hash') or value.get('infoHash') or batch[i]
-                    is_cached = is_available(value)
-                else:
-                    info_hash, is_cached = batch[i], value
-                result[normalize_btih(info_hash)] = is_available(is_cached)
+            data = data.values()
+        for item in data:
+            if isinstance(item, dict) and item.get('hash'):
+                result[normalize_btih(item['hash'])] = True
+        for info_hash in batch:
+            result.setdefault(info_hash, False)
     return result
 
 
@@ -619,6 +695,35 @@ def _premiumize_cache_check(token, hashes):
         hits = payload.get('response', [])
         for index, info_hash in enumerate(batch):
             result[info_hash] = bool(hits[index]) if index < len(hits) else False
+    return result
+
+
+def _alldebrid_cache_check(token, hashes):
+    """Check instant availability without adding magnets to the user's cloud."""
+    result = {}
+    url = 'https://api.alldebrid.com/v4/magnet/instant'
+    headers = {'Authorization': 'Bearer ' + token, 'User-Agent': 'RyuStream'}
+    for start in range(0, len(hashes), 40):
+        batch = hashes[start:start + 40]
+        # Match BetterPOV's AllDebridAPI.check_cache(): POST raw hashes as
+        # magnets[] values (not magnet URIs on a GET request).
+        data = [('magnets[]', value) for value in batch]
+        response = SESSION.post(url, data=data, headers=headers, timeout=20)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get('status') != 'success':
+            error = payload.get('error') or {}
+            raise RuntimeError(str(error.get('message') or 'AllDebrid instant cache check failed'))
+        data = payload.get('data') or {}
+        entries = (data.get('magnets') or []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        for index, entry in enumerate(entries[:len(batch)]):
+            info_hash = normalize_btih(entry.get('hash') or _stream_hash({'magnet': entry.get('magnet', '')}) or batch[index])
+            cached = any(entry.get(key) is True for key in ('instant', 'cached', 'available', 'ready')) or bool(entry.get('files'))
+            result[info_hash] = cached
+        if len(batch) == 1 and isinstance(data, dict) and not entries:
+            result[batch[0]] = any(data.get(key) is True for key in ('instant', 'cached', 'available', 'ready'))
+        for index, info_hash in enumerate(batch):
+            result.setdefault(info_hash, False)
     return result
 
 
@@ -651,6 +756,89 @@ def real_debrid_cached_hashes():
     return cached
 
 
+def _realdebrid_instant_cache_check(token, hashes):
+    """Query RD instant availability for hashes using the account API."""
+    result = {}
+    headers = {'Authorization': 'Bearer ' + token}
+    base = 'https://api.real-debrid.com/rest/1.0/torrents/instantAvailability/'
+    for start in range(0, len(hashes), 50):
+        batch = hashes[start:start + 50]
+        response = SESSION.get(base + '/'.join(batch), headers=headers, timeout=(4, 12))
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise RuntimeError('Unexpected Real-Debrid instant-availability response')
+        for info_hash in batch:
+            availability = payload.get(info_hash) or payload.get(info_hash.upper()) or {}
+            # RD returns quality buckets (rd / rd2 /...). A non-empty file-id
+            # list in any bucket means the torrent is instantly available.
+            result[info_hash] = bool(
+                isinstance(availability, dict) and
+                any(isinstance(files, list) and bool(files) for files in availability.values())
+            )
+    return result
+
+
+def _realdebrid_cache_check(token, hashes, imdb_id, media_type='movie', season=1, episode=1):
+    """Use BetterPOV's RD availability sources (Torrentio + DMM) without adding torrents."""
+    wanted = set(hashes)
+    cached = set()
+    headers = {'User-Agent': 'Mozilla/5.0'}
+    # Check the user's RD account directly first. This is the same endpoint
+    # BetterPOV's RealDebridAPI.check_cache() uses and is the authoritative
+    # per-account cache signal for the current scraper hashes.
+    try:
+        instant = _realdebrid_instant_cache_check(token, hashes)
+        cached.update(info_hash for info_hash, is_cached in instant.items() if is_cached)
+    except Exception as e:
+        xbmc.log(f'[RyuStream] Real-Debrid instant-availability check failed: {e}', xbmc.LOGWARNING)
+    path = 'movie/%s.json' % imdb_id
+    if media_type == 'tv':
+        path = 'series/%s:%s:%s.json' % (imdb_id, season, episode)
+    # BetterPOV checks Real-Debrid availability through Torrentio's RD stream
+    # results; the '+' marker identifies instant/ready sources.
+    try:
+        import secrets
+        cache_key = secrets.token_urlsafe(39)[:52].upper()
+        torrentio_url = 'https://torrentio.strem.fun/debridoptions=nodownloadlinks,nocatalog|realdebrid=%s/stream/%s' % (cache_key, path)
+        response = SESSION.get(torrentio_url, headers=headers, timeout=(4, 10))
+        response.raise_for_status()
+        for stream in response.json().get('streams', []):
+            if '+' not in str(stream.get('name', '')) or not stream.get('url'):
+                continue
+            found = re.findall(r'\b[a-fA-F0-9]{40}\b', str(stream.get('url', '')))
+            if found:
+                info_hash = normalize_btih(found[-1])
+                if info_hash in wanted:
+                    cached.add(info_hash)
+    except Exception as e:
+        xbmc.log(f'[RyuStream] Real-Debrid Torrentio cache check failed: {e}', xbmc.LOGWARNING)
+
+    # BetterPOV also checks DMM by IMDb ID and then intersects its hits with
+    # the hashes from the current scraper result. DMM requires a short-lived challenge.
+    try:
+        batch = [value for value in hashes if len(value) == 40][:100]
+        if batch:
+            challenge_url = 'https://debridmediamanager.com/api/challenge'
+            check_url = 'https://debridmediamanager.com/api/availability/check'
+            challenge_response = SESSION.get(challenge_url, headers=headers, timeout=(4, 10))
+            challenge_response.raise_for_status()
+            challenge = challenge_response.json()
+            body = {'hashes': batch, 'imdbId': imdb_id,
+                    'dmmProblemKey': challenge['token'], 'solution': challenge['hash']}
+            check_response = SESSION.post(check_url, json=body, headers={**headers,
+                'Referer': 'https://debridmediamanager.com/%s/%s' % ('show' if media_type == 'tv' else 'movie', imdb_id)}, timeout=(4, 12))
+            check_response.raise_for_status()
+            for item in check_response.json().get('available', []):
+                info_hash = normalize_btih(item.get('hash', '')) if isinstance(item, dict) else ''
+                if info_hash in wanted:
+                    cached.add(info_hash)
+    except Exception as e:
+        xbmc.log(f'[RyuStream] Real-Debrid DMM cache check failed: {e}', xbmc.LOGWARNING)
+
+    return {info_hash: info_hash in cached for info_hash in hashes}
+
+
 def normalize_btih(info_hash):
     value = str(info_hash or '').strip()
     if len(value) == 32:
@@ -661,18 +849,22 @@ def normalize_btih(info_hash):
     return value.lower()
 
 
-def mark_provider_cache(streams):
+def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episode=1):
     """Annotate streams with verified provider server-cache hits before showing picker."""
     unique_hashes = sorted(set(_stream_hash(stream) for stream in streams if _stream_hash(stream)))
     for stream in streams:
         stream['server_cached_by'] = []
         stream['rd_account_cached'] = False
         stream['cache_providers_checked'] = []
+        stream['cache_provider_status'] = {}
     checked = []
     errors = []
     provider_status = {}
+    provider_counts = {}
 
     adapters = (
+        ('enable_ad', 'ad_apikey', 'AllDebrid', 'AD', _alldebrid_cache_check),
+        ('enable_rd', 'rd_apikey', 'Real-Debrid', 'RD', lambda token, hashes: _realdebrid_cache_check(token, hashes, imdb_id, media_type, season, episode)),
         ('enable_tb', 'tb_apikey', 'TorBox', 'TB', _torbox_cache_check),
         ('enable_pm', 'pm_apikey', 'Premiumize', 'PM', _premiumize_cache_check),
     )
@@ -680,31 +872,44 @@ def mark_provider_cache(streams):
         token = ADDON.getSetting(token_id).strip()
         if not ADDON.getSettingBool(enabled_id):
             provider_status[name] = 'disabled'
+            provider_counts[badge] = {'cached': 0, 'total': len(unique_hashes), 'status': 'disabled'}
             continue
         if not token:
             provider_status[name] = 'needs authorization'
+            provider_counts[badge] = {'cached': 0, 'total': len(unique_hashes), 'status': 'needs authorization'}
             continue
         if not unique_hashes:
             provider_status[name] = 'no torrent hashes to check'
+            provider_counts[badge] = {'cached': 0, 'total': 0, 'status': 'no torrent hashes to check'}
             continue
         try:
             hits = _provider_hash_cache(badge.lower(), token, unique_hashes, checker)
             checked.append(name)
             provider_status[name] = 'server cache checked'
+            cached_hashes = {info_hash for info_hash in unique_hashes if hits.get(info_hash) is True}
+            provider_counts[badge] = {'cached': len(cached_hashes), 'total': len(unique_hashes), 'status': 'checked'}
             for stream in streams:
                 info_hash = _stream_hash(stream)
                 stream['cache_providers_checked'].append(name)
-                if info_hash and hits.get(info_hash) is True:
+                is_cached = bool(info_hash and hits.get(info_hash) is True)
+                stream['cache_provider_status'][badge] = 'CACHED' if is_cached else 'UNCACHED'
+                if is_cached:
                     stream['server_cached_by'].append(badge)
         except Exception as e:
             errors.append(name)
             provider_status[name] = 'check failed'
+            provider_counts[badge] = {'cached': 0, 'total': len(unique_hashes), 'status': 'check failed'}
+            for stream in streams:
+                # Show the simple user-facing UNCACHED state while the summary
+                # above still reports that this provider's API check failed.
+                stream['cache_provider_status'][badge] = 'UNCACHED'
             xbmc.log(f'[RyuStream] {name} cache check failed: {e}', xbmc.LOGWARNING)
 
-    # Real-Debrid exposes account torrents but its public instant-availability endpoint
-    # is disabled. Keep account hits distinct from a global server-cache result.
+    # Keep a separate account-cloud check as an additional signal for existing RD files.
     try:
-        rd_hashes = real_debrid_cached_hashes()
+        rd_enabled = ADDON.getSettingBool('enable_rd')
+        rd_token = ADDON.getSetting('rd_apikey').strip()
+        rd_hashes = real_debrid_cached_hashes() if rd_enabled and rd_token else None
         if rd_hashes is not None:
             checked.append('Real-Debrid account')
             provider_status['Real-Debrid'] = 'account cloud checked'
@@ -712,30 +917,63 @@ def mark_provider_cache(streams):
                 info_hash = _stream_hash(stream)
                 stream['cache_providers_checked'].append('Real-Debrid')
                 stream['rd_account_cached'] = bool(info_hash and info_hash in rd_hashes)
-        elif ADDON.getSettingBool('enable_rd'):
-            provider_status['Real-Debrid'] = 'needs authorization'
+                stream['cache_provider_status']['RD'] = 'CACHED' if stream.get('cache_provider_status', {}).get('RD') == 'CACHED' or stream['rd_account_cached'] else 'UNCACHED'
+            rd_cached_hashes = {
+                _stream_hash(stream) for stream in streams
+                if _stream_hash(stream) and stream.get('cache_provider_status', {}).get('RD') == 'CACHED'
+            }
+            provider_counts['RD'] = {'cached': len(rd_cached_hashes), 'total': len(unique_hashes), 'status': 'checked'}
+        elif rd_enabled and not rd_token:
+            if provider_counts.get('RD', {}).get('status') != 'checked':
+                provider_status['Real-Debrid'] = 'needs authorization'
+                provider_counts['RD'] = {'cached': 0, 'total': len(unique_hashes), 'status': 'needs authorization'}
+        elif rd_enabled:
+            if provider_counts.get('RD', {}).get('status') != 'checked':
+                provider_status['Real-Debrid'] = 'account check failed'
+                provider_counts['RD'] = {'cached': 0, 'total': len(unique_hashes), 'status': 'check failed'}
         else:
-            provider_status['Real-Debrid'] = 'disabled'
+            if provider_counts.get('RD', {}).get('status') != 'checked':
+                provider_status['Real-Debrid'] = 'disabled'
     except Exception as e:
         errors.append('Real-Debrid')
-        provider_status['Real-Debrid'] = 'account check failed'
+        # Preserve a successful instant-availability result if only the account
+        # cloud enrichment failed.
+        if provider_counts.get('RD', {}).get('status') != 'checked':
+            provider_status['Real-Debrid'] = 'account check failed'
+            provider_counts['RD'] = {'cached': 0, 'total': len(unique_hashes), 'status': 'check failed'}
+        if provider_counts.get('RD', {}).get('status') != 'checked' and ADDON.getSettingBool('enable_rd') and ADDON.getSetting('rd_apikey').strip():
+            for stream in streams:
+                stream['cache_provider_status']['RD'] = 'UNCACHED'
         xbmc.log(f'[RyuStream] Real-Debrid account-cache lookup failed: {e}', xbmc.LOGWARNING)
-
-    # AllDebrid's documented ready flag comes from magnet/upload, which creates a
-    # cloud magnet. Do not mutate the user's cloud during background scrape checks.
-    if ADDON.getSettingBool('enable_ad') and ADDON.getSetting('ad_apikey').strip():
-        provider_status['AllDebrid'] = 'resolve on selection'
-        xbmc.log('[RyuStream] AllDebrid server-cache check skipped: documented endpoint adds magnets to account', xbmc.LOGINFO)
-    elif ADDON.getSettingBool('enable_ad'):
-        provider_status['AllDebrid'] = 'needs authorization'
-    else:
-        provider_status['AllDebrid'] = 'disabled'
 
     for stream in streams:
         stream['server_cached'] = bool(stream['server_cached_by'])
     count = sum(1 for stream in streams if stream.get('server_cached'))
     xbmc.log(f'[RyuStream] Server-cache hits={count}/{len(streams)} checked={checked} errors={errors}', xbmc.LOGINFO)
-    return {'checked': checked, 'errors': errors, 'hits': count, 'providers': provider_status}
+    return {'checked': checked, 'errors': errors, 'hits': count, 'providers': provider_status, 'provider_counts': provider_counts}
+
+
+def expand_cached_provider_streams(streams):
+    """Give every authorized provider its own selectable cached/uncached row."""
+    expanded = []
+    for stream in streams:
+        statuses = stream.get('cache_provider_status') or {}
+        if not statuses:
+            expanded.append(stream)
+            continue
+        for badge in ('AD', 'RD', 'TB', 'PM'):
+            status = statuses.get(badge)
+            if not status:
+                continue
+            cached_stream = dict(stream)
+            cached_stream['cache_display_provider'] = badge
+            cached_stream['cache_display_status'] = status
+            cached_stream['cache_origin_sources'] = list(stream.get('sources') or [])
+            cached_stream['server_cached_by'] = [badge] if status == 'CACHED' else []
+            cached_stream['server_cached'] = status == 'CACHED'
+            cached_stream['rd_account_cached'] = badge == 'RD' and status == 'CACHED'
+            expanded.append(cached_stream)
+    return expanded
 
 
 def apply_quality_filter(streams, quality_filter):
@@ -753,6 +991,7 @@ def apply_quality_filter(streams, quality_filter):
 def balance_scraper_sources(streams, limit=None):
     """Put verified server-cache hits first, then account hits, grouped by source/quality/size."""
     quality_order = {'4K': 0, '1080p': 1, '720p': 2, None: 3}
+    provider_order = {'AD': 0, 'RD': 1, 'TB': 2, 'PM': 3}
     def source_rank(item):
         return 0 if any(str(tag).lower().startswith('internal /') for tag in item.get('sources', [])) else 1
     def size_bytes(item):
@@ -772,8 +1011,12 @@ def balance_scraper_sources(streams, limit=None):
             pass
         return 0
     def cache_rank(item):
-        return 0 if item.get('server_cached') else (1 if item.get('rd_account_cached') else 2)
-    return sorted(streams, key=lambda item: (cache_rank(item), source_rank(item), quality_order.get(stream_quality_bucket(item), 3), -size_bytes(item), str(item.get('name', '')).lower()))
+        if item.get('cache_display_status') == 'CACHED':
+            return (0, provider_order.get(item.get('cache_display_provider'), 9))
+        if item.get('cache_display_provider'):
+            return (1, provider_order.get(item.get('cache_display_provider'), 9))
+        return (2, 0)
+    return sorted(streams, key=lambda item: (cache_rank(item), quality_order.get(stream_quality_bucket(item), 3), -size_bytes(item), source_rank(item), str(item.get('name', '')).lower()))
 
 
 def stream_detail_fields(stream):
@@ -827,12 +1070,19 @@ def search_external_streams(title, year, imdb_id, media_type='movie', season=1, 
     appdata_path = os.environ.get('APPDATA', '')
     if appdata_path:
         addon_roots.append(os.path.join(appdata_path, 'Kodi', 'addons'))
+    try:
+        kodi_addons = xbmc.translatePath('special://home/addons')
+        if isinstance(kodi_addons, bytes):
+            kodi_addons = kodi_addons.decode('utf-8', 'ignore')
+        if kodi_addons:
+            addon_roots.append(kodi_addons)
+    except Exception:
+        pass
     addon_roots.append(os.path.dirname(os.path.abspath(ADDON_PATH)))
-    coco_lib = next((os.path.join(root, 'script.module.cocoscrapers', 'lib')
-                     for root in addon_roots
-                     if os.path.isdir(os.path.join(root, 'script.module.cocoscrapers', 'lib'))), '')
+    coco_candidates = [os.path.join(root, 'script.module.cocoscrapers', 'lib') for root in addon_roots]
+    coco_lib = next((path for path in coco_candidates if os.path.isdir(path)), '')
     if not coco_lib:
-        raise RuntimeError('CocoScrapers module is not installed')
+        raise RuntimeError('CocoScrapers is not installed/enabled in Kodi (install script.module.cocoscrapers)')
     if coco_lib not in sys.path:
         sys.path.insert(0, coco_lib)
     from cocoscrapers import sources as coco_sources
@@ -1312,6 +1562,12 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
     def onInit(self):
         xbmc.executebuiltin('Dialog.Close(busydialog)')
         xbmc.executebuiltin('Dialog.Close(busydialognocancel)')
+        # Older installs retained the hidden Internal-only default, so migrate
+        # that legacy default once to the requested combined scraper mode.
+        if ADDON.getSetting('scraper_mode_v348_migrated') != 'true':
+            if (ADDON.getSetting('scraper_mode') or 'Internal') == 'Internal':
+                ADDON.setSetting('scraper_mode', 'Hybrid (Internal + External)')
+            ADDON.setSetting('scraper_mode_v348_migrated', 'true')
         if ADDON.getSetting('asked_auto_start') != 'true':
             # Persist before showing the prompt so closing the window cannot cause repeat prompts.
             ADDON.setSetting('asked_auto_start', 'true')
@@ -1636,17 +1892,19 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 result['errors'].append(f'Scrape: {e}')
 
             try:
-                result['cache_summary'] = mark_provider_cache(result['streams'])
+                result['cache_summary'] = mark_provider_cache(
+                    result['streams'], imdb_id, m_type, season, episode
+                )
             except Exception as e:
                 xbmc.log(f'RyuStream provider cache check failed: {e}', xbmc.LOGWARNING)
-                result['cache_summary'] = {'checked': [], 'errors': ['Provider cache check failed'], 'hits': 0, 'providers': {}}
+                result['cache_summary'] = {'checked': [], 'errors': ['Provider cache check failed'], 'hits': 0, 'providers': {}, 'provider_counts': {}}
 
         worker = threading.Thread(target=scrape, name='RyuStreamScraper', daemon=True)
         worker.start()
         while worker.is_alive():
             xbmc.sleep(100)
         all_streams = result['streams']
-        cache_summary = result.get('cache_summary') or {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
+        cache_summary = result.get('cache_summary') or {'checked': [], 'errors': [], 'hits': 0, 'providers': {}, 'provider_counts': {}}
         counts = quality_counts(all_streams)
         count_label = f"Available: 4K {counts['4K']}   |   1080p {counts['1080p']}   |   720p {counts['720p']}"
         scrape_dialog.update_status('Scrape complete', count_label)
@@ -1658,7 +1916,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         }
         total_found = len(all_streams)
         filtered_streams = apply_quality_filter(all_streams, self.quality_mode)
-        streams = balance_scraper_sources(filtered_streams)
+        # A torrent cached on multiple accounts becomes one selectable row per
+        # provider. Uncached scraper results remain available as their own rows.
+        provider_streams = expand_cached_provider_streams(filtered_streams)
+        streams = balance_scraper_sources(provider_streams)
         xbmc.log(f'[RyuStream] picker source mix internal={sum(any(str(src).lower().startswith("internal /") for src in item.get("sources", [])) for item in streams)} external={sum(any(str(src).lower().startswith("external /") for src in item.get("sources", [])) for item in streams)} shown={len(streams)}', xbmc.LOGINFO)
 
         if not streams:
@@ -1666,7 +1927,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             xbmcgui.Dialog().notification('No Streams Found', message[:100], xbmcgui.NOTIFICATION_WARNING, 5000)
             return
 
-        external_status = 'unavailable' if external_enabled and source_counts['External'] == 0 and any(error.startswith('External:') for error in result['errors']) else str(source_counts['External'])
+        external_status = 'unavailable' if external_enabled and source_counts['External'] == 0 and any(error.startswith('External') for error in result['errors']) else str(source_counts['External'])
         picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, streams, source_counts, external_status, total_found, all_streams=all_streams, cache_summary=cache_summary)
         sel = picker.choose()
         del picker
@@ -1675,13 +1936,67 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
 
         pDlg = xbmcgui.DialogProgress()
         pDlg.create('RyuStream Debrid Engine', 'Resolving high-speed Debrid stream link...')
-        pDlg.update(50)
-        stream_url = resolve_debrid_magnet(streams[sel]['magnet'])
+        selected_provider = streams[sel].get('cache_display_provider')
+        stream_url = None
+        resolved_stream = streams[sel]
+        resolved_provider = selected_provider
+
+        if selected_provider:
+            # Exhaust this provider's sources first. Only after every distinct
+            # source for it fails do we move on to the next enabled provider.
+            provider_order = [selected_provider] + [p for p in ('AD', 'RD', 'TB', 'PM') if p != selected_provider]
+            provider_settings = {
+                'AD': ('enable_ad', 'ad_apikey'),
+                'RD': ('enable_rd', 'rd_apikey'),
+                'TB': ('enable_tb', 'tb_apikey'),
+                'PM': ('enable_pm', 'pm_apikey')
+            }
+            attempted = set()
+            ordered_candidates = []
+            for provider in provider_order:
+                enabled_setting, token_setting = provider_settings[provider]
+                if ADDON.getSetting(enabled_setting) == 'false' or not ADDON.getSetting(token_setting).strip():
+                    continue
+                provider_rows = [
+                    (index, item) for index, item in enumerate(streams)
+                    if item.get('cache_display_provider') == provider
+                ]
+                if provider == selected_provider:
+                    provider_rows.sort(key=lambda pair: (pair[0] != sel, pair[0]))
+                ordered_candidates.extend((provider, index, item) for index, item in provider_rows)
+
+            total_attempts = len(ordered_candidates)
+            for attempt, (provider, index, candidate) in enumerate(ordered_candidates, 1):
+                magnet = candidate.get('magnet') or ''
+                attempt_key = (provider, magnet.lower())
+                if not magnet or attempt_key in attempted:
+                    continue
+                attempted.add(attempt_key)
+                pDlg.update(
+                    min(95, int(attempt * 95 / max(total_attempts, 1))),
+                    f'Trying {provider} source {attempt} of {total_attempts}...'
+                )
+                stream_url = resolve_debrid_magnet(magnet, preferred_provider=provider, quiet=True)
+                if stream_url:
+                    resolved_stream = candidate
+                    resolved_provider = provider
+                    break
+                xbmc.log(f'[RyuStream] {provider} source {index + 1} failed; continuing provider order', xbmc.LOGINFO)
+        else:
+            pDlg.update(50, 'Resolving selected source through enabled providers...')
+            stream_url = resolve_debrid_magnet(streams[sel]['magnet'])
         pDlg.close()
 
         if not stream_url:
-            xbmcgui.Dialog().notification('Debrid Error', 'Could not resolve stream link (Check Debrid account)', xbmcgui.NOTIFICATION_ERROR, 5000)
+            xbmcgui.Dialog().notification('Debrid Error', 'No enabled provider could resolve this link. Check authorization or choose another source.', xbmcgui.NOTIFICATION_ERROR, 6500)
             return
+        if selected_provider and (resolved_provider != selected_provider or resolved_stream is not streams[sel]):
+            xbmcgui.Dialog().notification(
+                'Debrid Fallback',
+                f'Playing next available source via {resolved_provider}',
+                xbmcgui.NOTIFICATION_INFO,
+                3500
+            )
 
         play_li = xbmcgui.ListItem(label=m_title, path=stream_url)
         set_video_info(play_li, m_title)
@@ -1689,7 +2004,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         if manifest_url:
             try:
                 subtitle_imdb_id = get_imdb_id(tmdb_id, m_type)
-                selected_stream = streams[sel]
+                selected_stream = resolved_stream
                 stream_size = selected_stream.get('size_bytes')
                 if stream_size is None and isinstance(selected_stream.get('size'), (int, float)):
                     stream_size = int(float(selected_stream['size']) * (1024 ** 3))
@@ -1736,7 +2051,11 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             self.close()
         xbmc.sleep(150)
         if not queue_after_current:
-            xbmc.Player().play(video_playlist)
+            # Match BetterPOV's playback handoff: give Kodi the resolved URL
+            # and its ListItem directly. Keep the playlist populated above for
+            # next-episode queuing, but do not ask the player to open the
+            # playlist object itself (which can leave Kodi on the source UI).
+            xbmc.Player().play(stream_url, play_li)
         elif m_type == 'tv':
             ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
             ADDON.setSetting('next_episode_track_season', str(season))
@@ -2192,16 +2511,7 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.source_counts = source_counts
         self.external_status = external_status
         self.total_found = total_found
-        self.cache_summary = cache_summary or {'checked': [], 'errors': [], 'hits': 0}
-        self.provider_badges = []
-        for enabled_id, token_id, badge, color in (
-            ('enable_rd', 'rd_apikey', 'RD', 'FF10E6BC'),
-            ('enable_ad', 'ad_apikey', 'AD', 'FF65D98A'),
-            ('enable_tb', 'tb_apikey', 'TB', 'FF65B8FF'),
-            ('enable_pm', 'pm_apikey', 'PM', 'FFFFC857')
-        ):
-            if ADDON.getSettingBool(enabled_id) and ADDON.getSetting(token_id).strip():
-                self.provider_badges.append(f'[COLOR {color}][B][{badge}][/B][/COLOR]')
+        self.cache_summary = cache_summary or {'checked': [], 'errors': [], 'hits': 0, 'providers': {}, 'provider_counts': {}}
         self.selected_index = -1
         self.screen_w = xbmcgui.getScreenWidth()
         self.screen_h = xbmcgui.getScreenHeight()
@@ -2272,14 +2582,27 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
             source_text = internal_text or external_text or other_text or '[COLOR FFCBD5E1]SCRAPER / UNKNOWN[/COLOR]'
             # แยกป้ายสถานะแคชและ provider ออกคนละบรรทัด (line1 สำหรับ quality, source และ cached status ส่วน line2 หรือ provider_tag แยกอิสระ)
             cache_hits = stream.get('server_cached_by', [])
-            cache_tag = ('  |  [COLOR FF65D98A][B]' + ' + '.join(cache_hits) + ' CACHED[/B][/COLOR]') if cache_hits else ''
-            if not cache_hits and stream.get('rd_account_cached'):
-                cache_tag = '  |  [COLOR FF65D98A][B]RD ACCOUNT CACHED[/B][/COLOR]'
+            cache_provider = stream.get('cache_display_provider')
+            cache_status = stream.get('cache_display_status', '')
             
             size, container, video, hdr, audio, channels = stream_detail_fields(stream)
-            line1 = f'{quality_tag}  |  {source_text}{cache_tag}'
-            line2 = f'PROVIDERS: ' + '  '.join(self.provider_badges) if self.provider_badges else f'SIZE: {size}  |  FILE: {container}  |  VIDEO: {video}  |  HDR: {hdr}'
-            line3 = f'SIZE: {size}  |  FILE: {container}  |  VIDEO: {video}  |  HDR: {hdr}  |  AUDIO: {audio}  |  CHANNELS: {channels}  |  {stream_name}'
+            if cache_provider:
+                provider_color = {'AD': 'FF65D98A', 'RD': 'FF10E6BC', 'TB': 'FF65B8FF', 'PM': 'FFFFC857'}.get(cache_provider, 'FFFFFFFF')
+                status_color = 'FF65D98A' if cache_status == 'CACHED' else ('FFFFC857' if cache_status == 'UNCACHED' else 'FFFF7B7B')
+                source_text = f'[COLOR {status_color}][B]{cache_status} / {cache_provider}[/B][/COLOR]'
+            line1 = f'{quality_tag}  |  {source_text}'
+            # Never put every configured Debrid account on every source row. A
+            # provider is shown only on its own verified cached clone, so the
+            # same torrent cached by RD and AD becomes two distinct choices.
+            if cache_provider:
+                provider_names = {'AD': 'ALLDEBRID', 'RD': 'REAL-DEBRID', 'TB': 'TORBOX', 'PM': 'PREMIUMIZE'}
+                scope = 'ACCOUNT CLOUD' if cache_provider == 'RD' else 'SERVER CACHE'
+                line2 = f'[COLOR {provider_color}][B]PROVIDER: {provider_names.get(cache_provider, cache_provider)} ({cache_provider})  |  CACHE STATUS: {cache_status} ({scope})[/B][/COLOR]'
+            else:
+                line2 = 'CACHE STATUS: UNCONFIRMED (NO AUTHORIZED PROVIDER CHECK)'
+            origin_sources = stream.get('cache_origin_sources') or []
+            origin_label = ('  |  SCRAPER: ' + ', '.join(origin_sources)) if origin_sources else ''
+            line3 = f'SIZE: {size}  |  FILE: {container}  |  VIDEO: {video}  |  HDR: {hdr}  |  AUDIO: {audio}  |  CHANNELS: {channels}{origin_label}  |  {stream_name}'
             label = f'{line1}[CR]{line2}[CR]{line3}'
             item = xbmcgui.ListItem(label=label[:500])
             self.list_items.append(item)
@@ -2303,28 +2626,25 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
             font='font13', textColor='FFFFFFFF', alignment=0
         )
         provider_status = self.cache_summary.get('providers', {})
-        cache_items = all_streams if all_streams is not None else streams
-        checked_hits = {
-            'TorBox': sum(1 for item in cache_items if 'TB' in item.get('server_cached_by', [])),
-            'Premiumize': sum(1 for item in cache_items if 'PM' in item.get('server_cached_by', [])),
-            'Real-Debrid account': sum(1 for item in cache_items if item.get('rd_account_cached')),
-        }
+        provider_counts = self.cache_summary.get('provider_counts', {})
         cache_parts = []
-        if provider_status.get('TorBox') == 'server cache checked':
-            cache_parts.append(f"TB CACHE {checked_hits['TorBox']}")
-        elif provider_status.get('TorBox') not in (None, 'disabled'):
-            cache_parts.append('TB ' + provider_status['TorBox'].upper())
-        if provider_status.get('Premiumize') == 'server cache checked':
-            cache_parts.append(f"PM CACHE {checked_hits['Premiumize']}")
-        elif provider_status.get('Premiumize') not in (None, 'disabled'):
-            cache_parts.append('PM ' + provider_status['Premiumize'].upper())
-        if provider_status.get('Real-Debrid') == 'account cloud checked':
-            cache_parts.append(f"RD ACCOUNT CACHE {checked_hits['Real-Debrid account']} / RESOLVE ON SELECT")
-        elif provider_status.get('Real-Debrid') not in (None, 'disabled'):
-            cache_parts.append('RD ' + provider_status['Real-Debrid'].upper())
-        if provider_status.get('AllDebrid') not in (None, 'disabled'):
-            cache_parts.append('AD ' + provider_status['AllDebrid'].upper())
-        cache_counts_text = 'CACHE: ' + ('  |  '.join(cache_parts) if cache_parts else 'NO PROVIDERS ENABLED')
+        provider_names = {'AD': 'AllDebrid', 'RD': 'Real-Debrid', 'TB': 'TorBox', 'PM': 'Premiumize'}
+        for badge in ('AD', 'RD', 'TB', 'PM'):
+            info = provider_counts.get(badge, {})
+            status = info.get('status') or provider_status.get(provider_names[badge], 'not checked')
+            if status == 'checked':
+                cache_parts.append(f"{badge} CACHED {info.get('cached', 0)}/{info.get('total', 0)}")
+            elif status == 'disabled':
+                cache_parts.append(f'{badge} OFF')
+            elif status == 'needs authorization':
+                cache_parts.append(f'{badge} NEEDS AUTH')
+            elif status == 'no torrent hashes to check':
+                cache_parts.append(f'{badge} NO HASHES')
+            elif status == 'check failed' or status == 'account check failed':
+                cache_parts.append(f'{badge} CHECK FAILED')
+            else:
+                cache_parts.append(f'{badge} NOT CHECKED')
+        cache_counts_text = 'CACHE (HITS/TOTAL): ' + '  |  '.join(cache_parts)
         self.total_summary = xbmcgui.ControlLabel(
             summary_x + int(14 * self.sx), int(94 * self.sy), summary_w - int(28 * self.sx), int(58 * self.sy),
             f"[B]TOTAL {total_found}[/B]   |   4K {counts['4K']}   |   1080p {counts['1080p']}   |   720p {counts['720p']}[CR]{cache_counts_text}",

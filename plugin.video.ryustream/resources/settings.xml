@@ -18,7 +18,8 @@
         <setting type="sep"/>
 
         <setting id="quality_filter" type="text" label="Preferred Video Quality" default="All (4K / 1080p / 720p)" visible="false"/>
-        <setting id="scraper_mode" type="text" label="Scraper Engine" default="Internal" visible="false"/>
+        <setting id="scraper_mode" type="text" label="Scraper Engine" default="Hybrid (Internal + External)" visible="false"/>
+        <setting id="scraper_mode_v348_migrated" type="bool" label="Scraper mode migration marker" default="false" visible="false"/>
 
         <setting label="TH Support: LINE ID @631llmic | Global: ://buymeacoffee.com" type="lsep"/>
     </category>

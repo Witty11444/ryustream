@@ -1,3 +1,74 @@
+## [3.4.52] - 2026-12-04
+
+### Improved
+- Cache summary shows cached / checked hash counts separately for AD, RD, TB, and PM.
+- Disabled, unauthorized, and failed providers have explicit status labels.
+
+### Fixed
+- AllDebrid instant-cache lookup now POSTs hashes in BetterPOV's API request format.
+- Real-Debrid cache lookup checks the account instant-availability endpoint, with BetterPOV's Torrentio and Debrid Media Manager checks as fallbacks.
+- TorBox cache checks use BetterPOV's POST JSON request format and parse the provider's cached-hash list.
+- Cache checks use a new namespace so stale results cannot hide hits.
+
+### Added
+- Real-Debrid cache detection uses BetterPOV's Torrentio and Debrid Media Manager availability checks.
+- Enabled providers show independent CACHED / UNCACHED rows for each stream.
+
+## [3.4.51] - 2026-12-04
+
+### Fixed
+- TorBox torrent creation now uses the API-required `multipart/form-data` request format.
+
+### Improved
+- TorBox HTTP errors include the API's response detail when available, making 403 account/plan restrictions distinguishable from request errors.
+
+## [3.4.50] - 2026-12-04
+
+### Fixed
+- Playback now hands the resolved URL and Kodi ListItem directly to the player, following BetterPOV's playback flow.
+- The video playlist remains populated so next-episode queueing continues to work.
+
+## [3.4.49] - 2026-12-04
+
+### Fixed
+- Playback fallback exhausts the selected provider's sources before moving to the next provider.
+- Resolution progress is shown without repeated provider error popups.
+
+## [3.4.48] - 2026-12-04
+
+### Fixed
+- External scraping now checks Kodi's translated add-ons directory, and missing CocoScrapers is reported clearly.
+- New installations default to Hybrid mode to search internal and external sources.
+- Cached provider rows fall back to other enabled Debrid providers when the selected provider cannot resolve the link.
+
+## [3.4.47] - 2026-12-04
+
+### Improved
+- Provider rows display the simpler `CACHED / AD` or `UNCACHED / TB` status labels.
+- Provider API failures remain visible in the summary; affected `UNCACHED` labels mean no cache was confirmed by the check.
+
+## [3.4.46] - 2026-12-04
+
+### Fixed
+- Each authorized provider now gets its own stream row with explicit `CACHED / AD`, `UNCACHED / RD`, `CHECK FAILED / TB`, or equivalent status.
+- Selecting a provider row resolves only through that provider, matching the provider shown in the row.
+- Real-Debrid cache labels clarify that the check covers the user's account cloud; the public global instant-availability check is unavailable.
+
+## [3.4.45] - 2026-12-04
+
+### Fixed
+- Removed the global provider badge list from every stream row. Each verified cached result now shows only its own provider, and multi-provider hits remain separate selectable rows.
+- Uncached results now show cache verification status instead of misleading RD/AD/TB badges.
+
+## [3.4.44] - 2026-12-04
+
+### Fixed
+- Cached hits from multiple Debrid accounts now show as separate selectable entries labeled AD, RD, TB, or PM, instead of appearing combined on a single source.
+
+### Added
+- AllDebrid instant availability checking that does not add magnets to the user's cloud.
+- Cached entries sort first by provider (AD, RD, TB, PM), then by 4K, 1080p, and 720p; entries at the same quality sort by file size, largest first.
+
 v3.4.38 (2026-12-02)
 - Fixed: TorBox ([TB]) cache check and stream link resolution error
 - Improved: Debrid resolver error handling and stability
