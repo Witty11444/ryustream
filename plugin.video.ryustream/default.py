@@ -7,6 +7,7 @@ import sqlite3
 import hashlib
 import base64
 import threading
+import queue
 from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
 import requests
@@ -308,7 +309,7 @@ def get_imdb_id(tmdb_id, media_type='movie'):
         return res.get('imdb_id', '')
     except Exception:
         return ''
-def resolve_debrid_magnet(magnet_uri, preferred_provider=None, excluded_provider=None, quiet=False):
+def resolve_debrid_magnet(magnet_uri, preferred_provider=None, excluded_provider=None, quiet=False, title='', season=None, episode=None):
     ad_key = ADDON.getSetting('ad_apikey').strip() if ADDON.getSetting('enable_ad') != 'false' else ''
     rd_key = ADDON.getSetting('rd_apikey').strip() if ADDON.getSetting('enable_rd') != 'false' else ''
     pm_key = ADDON.getSetting('pm_apikey').strip() if ADDON.getSetting('enable_pm') != 'false' else ''
@@ -368,6 +369,30 @@ def resolve_debrid_magnet(magnet_uri, preferred_provider=None, excluded_provider
                 if info.get('status') in ('error', 'virus', 'magnet_error', 'dead'):
                     raise RuntimeError(f"Real-Debrid torrent status: {info.get('status')}")
             if ready_files:
+                # For a TV pack, resolve only the requested episode. Red Light
+                # matches a chosen video file to its corresponding RD link;
+                # do the same here instead of blindly taking the largest file.
+                if season is not None and episode is not None:
+                    episode_pattern = re.compile(
+                        r'(?:s%02de%02d|%dx%02d)' % (int(season), int(episode), int(season), int(episode)),
+                        re.I
+                    )
+                    episode_files = [
+                        pair for pair in ready_files
+                        if episode_pattern.search(str(pair[0].get('path', '')).replace('\\', '/'))
+                    ]
+                    if episode_files:
+                        ready_files = episode_files
+                    else:
+                        raise RuntimeError(f'Real-Debrid torrent has no file matching S{int(season):02d}E{int(episode):02d}')
+                title_key = re.sub(r'[^a-z0-9]+', '', str(title or '').lower())
+                if title_key:
+                    title_files = [
+                        pair for pair in ready_files
+                        if title_key in re.sub(r'[^a-z0-9]+', '', str(pair[0].get('path', '')).rsplit('/', 1)[-1].lower())
+                    ]
+                    if title_files:
+                        ready_files = title_files
                 _, best_link = max(ready_files, key=lambda pair: int(pair[0].get('bytes', 0) or 0))
                 unlock_response = SESSION.post(f'{rd_base}/unrestrict/link', data={'link': best_link}, headers=headers, timeout=20)
                 unlock_response.raise_for_status()
@@ -556,7 +581,7 @@ def resolve_debrid_magnet(magnet_uri, preferred_provider=None, excluded_provider
 
     return None
 
-def search_internal_streams(imdb_id, media_type='movie', season=1, episode=1, quality_filter='All'):
+def search_internal_streams(imdb_id, media_type='movie', season=1, episode=1, quality_filter='All', progress_callback=None):
     if not imdb_id:
         return list()
     strem_type = 'series' if media_type == 'tv' else 'movie'
@@ -569,6 +594,8 @@ def search_internal_streams(imdb_id, media_type='movie', season=1, episode=1, qu
     )
 
     for provider, url in scrapers:
+        if progress_callback:
+            progress_callback(provider, len(sources))
         try:
             res = SESSION.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=8).json()
             for s in res.get('streams', list()):
@@ -592,6 +619,9 @@ def search_internal_streams(imdb_id, media_type='movie', season=1, episode=1, qu
         except Exception as e:
             xbmc.log(f'[RyuStream] internal scraper {provider} failed: {e}', xbmc.LOGWARNING)
             continue
+        finally:
+            if progress_callback:
+                progress_callback(provider, len(sources))
 
     return sources
 
@@ -1065,7 +1095,7 @@ def stream_detail_fields(stream):
         audio_display = 'N/A'
     return (f'{size_gb:.2f} GB' if size_gb is not None and size_gb > 0 else 'N/A', container, video, ' / '.join(hdr) or 'N/A', audio_display, channels.group(1) if channels else 'N/A')
 
-def search_external_streams(title, year, imdb_id, media_type='movie', season=1, episode=1):
+def search_external_streams(title, year, imdb_id, media_type='movie', season=1, episode=1, progress_callback=None):
     addon_roots = []
     appdata_path = os.environ.get('APPDATA', '')
     if appdata_path:
@@ -1094,6 +1124,9 @@ def search_external_streams(title, year, imdb_id, media_type='movie', season=1, 
     streams, seen, failures = [], set(), []
     providers = coco_sources(['torrents'])
     for provider, scraper in providers:
+        provider_name = str(provider)
+        if progress_callback:
+            progress_callback(provider_name, len(streams))
         try:
             # CocoScrapers returns scraper classes; POV instantiates each source before calling it.
             provider_results = scraper().sources(data, {})
@@ -1120,6 +1153,9 @@ def search_external_streams(title, year, imdb_id, media_type='movie', season=1, 
         except Exception as e:
             failures.append((provider, str(e)))
             xbmc.log(f'[RyuStream] external scraper {provider} failed: {e}', xbmc.LOGWARNING)
+        finally:
+            if progress_callback:
+                progress_callback(provider_name, len(streams))
     if not providers:
         raise RuntimeError('CocoScrapers has no enabled torrent providers')
     if not streams and failures and len(failures) == len(providers):
@@ -1828,13 +1864,13 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         scraper_mode = getattr(self, 'scraper_mode', ADDON.getSetting('scraper_mode') or 'Internal')
         internal_enabled = 'Internal' in scraper_mode or 'Hybrid' in scraper_mode
         external_enabled = 'External' in scraper_mode or 'Hybrid' in scraper_mode
-        mode_label = 'Internal + External' if internal_enabled and external_enabled else ('External' if external_enabled else 'Internal')
         scrape_dialog = ScrapeBackdropDialog(m_title, backdrop)
-        scrape_dialog.update_status(f'Searching with {mode_label} scraper...', 'Gathering available 4K / 1080p / 720p streams')
+        scrape_dialog.update_status('TOTAL FOUND: 0', 'SOURCE: Preparing scraper...')
         scrape_dialog.show()
         xbmc.sleep(250)
 
         result = {'streams': [], 'errors': [], 'cache_summary': None}
+        progress_events = queue.Queue()
 
         def scrape():
             try:
@@ -1846,7 +1882,12 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     episode_results = []
                     if internal_enabled:
                         try:
-                            internal_results = search_internal_streams(imdb_id, m_type, scrape_season, scrape_episode, 'All (4K / 1080p / 720p)')
+                            base_count = len(found)
+                            internal_results = search_internal_streams(
+                                imdb_id, m_type, scrape_season, scrape_episode,
+                                'All (4K / 1080p / 720p)',
+                                lambda source, count: progress_events.put((count + base_count, f'Internal scraper: {source}'))
+                            )
                             episode_results.extend(internal_results)
                             xbmc.log(f'[RyuStream] internal scraper S{scrape_season:02d}E{scrape_episode:02d} total={len(internal_results)}', xbmc.LOGINFO)
                         except Exception as e:
@@ -1854,7 +1895,12 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                             result['errors'].append(f'Internal S{scrape_season:02d}E{scrape_episode:02d}: {e}')
                     if external_enabled:
                         try:
-                            external_results = search_external_streams(m_title, li.getProperty('year'), imdb_id, m_type, scrape_season, scrape_episode)
+                            base_count = len(found) + len(episode_results)
+                            external_results = search_external_streams(
+                                m_title, li.getProperty('year'), imdb_id, m_type,
+                                scrape_season, scrape_episode,
+                                lambda source, count: progress_events.put((count + base_count, f'External scraper: {source}'))
+                            )
                             episode_results.extend(external_results)
                             xbmc.log(f'[RyuStream] external scraper S{scrape_season:02d}E{scrape_episode:02d} total={len(external_results)}', xbmc.LOGINFO)
                         except Exception as e:
@@ -1888,6 +1934,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         seen[dedupe_key] = len(unique)
                         unique.append(stream)
                 result['streams'] = unique
+                progress_events.put((len(unique), 'Checking provider cache...'))
             except Exception as e:
                 result['errors'].append(f'Scrape: {e}')
 
@@ -1901,13 +1948,21 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
 
         worker = threading.Thread(target=scrape, name='RyuStreamScraper', daemon=True)
         worker.start()
-        while worker.is_alive():
+        visible_total = 0
+        source_label = 'Preparing scraper...'
+        while worker.is_alive() or not progress_events.empty():
+            while True:
+                try:
+                    visible_total, source_label = progress_events.get_nowait()
+                except queue.Empty:
+                    break
+            scrape_dialog.update_status(f'TOTAL FOUND: {visible_total}', f'SOURCE: {source_label}')
             xbmc.sleep(100)
         all_streams = result['streams']
         cache_summary = result.get('cache_summary') or {'checked': [], 'errors': [], 'hits': 0, 'providers': {}, 'provider_counts': {}}
         counts = quality_counts(all_streams)
         count_label = f"Available: 4K {counts['4K']}   |   1080p {counts['1080p']}   |   720p {counts['720p']}"
-        scrape_dialog.update_status('Scrape complete', count_label)
+        scrape_dialog.update_status(f'TOTAL FOUND: {len(all_streams)}', count_label)
         xbmc.sleep(1800)
         scrape_dialog.close()
         source_counts = {
@@ -1972,11 +2027,17 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 if not magnet or attempt_key in attempted:
                     continue
                 attempted.add(attempt_key)
+                source_names = candidate.get('sources') or []
+                source_name = ', '.join(str(value) for value in source_names) or str(candidate.get('scraper') or candidate.get('source_type') or 'Scraper')
                 pDlg.update(
                     min(95, int(attempt * 95 / max(total_attempts, 1))),
-                    f'Trying {provider} source {attempt} of {total_attempts}...'
+                    f'Resolving source {attempt} of {total_attempts}...\nSOURCE: {source_name} -> {provider}'
                 )
-                stream_url = resolve_debrid_magnet(magnet, preferred_provider=provider, quiet=True)
+                stream_url = resolve_debrid_magnet(
+                    magnet, preferred_provider=provider, quiet=True, title=m_title,
+                    season=(candidate.get('_season', season) if m_type == 'tv' else None),
+                    episode=(candidate.get('_episode', episode) if m_type == 'tv' else None)
+                )
                 if stream_url:
                     resolved_stream = candidate
                     resolved_provider = provider
@@ -1984,20 +2045,17 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 xbmc.log(f'[RyuStream] {provider} source {index + 1} failed; continuing provider order', xbmc.LOGINFO)
         else:
             pDlg.update(50, 'Resolving selected source through enabled providers...')
-            stream_url = resolve_debrid_magnet(streams[sel]['magnet'])
+            selected_stream = streams[sel]
+            stream_url = resolve_debrid_magnet(
+                selected_stream['magnet'], title=m_title,
+                season=(selected_stream.get('_season', season) if m_type == 'tv' else None),
+                episode=(selected_stream.get('_episode', episode) if m_type == 'tv' else None)
+            )
         pDlg.close()
 
         if not stream_url:
             xbmcgui.Dialog().notification('Debrid Error', 'No enabled provider could resolve this link. Check authorization or choose another source.', xbmcgui.NOTIFICATION_ERROR, 6500)
             return
-        if selected_provider and (resolved_provider != selected_provider or resolved_stream is not streams[sel]):
-            xbmcgui.Dialog().notification(
-                'Debrid Fallback',
-                f'Playing next available source via {resolved_provider}',
-                xbmcgui.NOTIFICATION_INFO,
-                3500
-            )
-
         play_li = xbmcgui.ListItem(label=m_title, path=stream_url)
         set_video_info(play_li, m_title)
         manifest_url = ADDON.getSetting('submaker_url').strip()
@@ -2518,9 +2576,9 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.sx = self.screen_w / 1920.0
         self.sy = self.screen_h / 1080.0
         self.list_x = int(24 * self.sx)
-        self.list_y = int(165 * self.sy)
+        self.list_y = int(240 * self.sy)
         self.list_w = self.screen_w - int(48 * self.sx)
-        self.list_h = int(790 * self.sy)
+        self.list_h = int(715 * self.sy)
         self.item_h = int(108 * self.sy)
         self.item_space = int(8 * self.sy)
         self.row_pitch = self.item_h + self.item_space
@@ -2539,11 +2597,13 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.addControl(self.navigation_trap)
         self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, self.screen_h, backdrop or white_tex))
         self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, self.screen_h, white_tex, colorDiffuse='B807111E'))
-        self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, int(160 * self.sy), white_tex, colorDiffuse='E607111E'))
-        summary_w = min(int(1400 * self.sx), int(self.screen_w * 0.74))
-        summary_x = self.screen_w - int(24 * self.sx) - summary_w
+        self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, int(235 * self.sy), white_tex, colorDiffuse='E607111E'))
+        source_x = int(24 * self.sx)
+        source_w = int(self.screen_w * 0.37)
+        provider_x = int(self.screen_w * 0.40)
+        provider_w = self.screen_w - provider_x - int(24 * self.sx)
         self.addControl(xbmcgui.ControlLabel(
-            int(18 * self.sx), int(25 * self.sy), summary_x - int(38 * self.sx), int(58 * self.sy),
+            int(18 * self.sx), int(25 * self.sy), provider_x - int(38 * self.sx), int(58 * self.sy),
             f'[B]{title}[/B]', font='font16', textColor='FFFFFFFF'
         ))
         self.focus_band = xbmcgui.ControlImage(self.list_x, self.list_y, self.list_w, self.item_h, white_tex, colorDiffuse='5510E6BC')
@@ -2611,7 +2671,7 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.addControl(xbmcgui.ControlLabel(self.list_x, footer_y, self.screen_w - int(560 * self.sx), int(38 * self.sy), 'UP / DOWN browse   |   PAGE UP / DOWN next result   |   ENTER select   |   BACK cancel', font='font12', textColor='FFCBD5E1', alignment=2))
         self.page_label = xbmcgui.ControlLabel(self.screen_w - int(470 * self.sx), footer_y, int(400 * self.sx), int(38 * self.sy), '', font='font12', textColor='FF10E6BC', alignment=1)
         self.addControl(self.page_label)
-        self.summary_panel = xbmcgui.ControlImage(summary_x, int(10 * self.sy), summary_w, int(160 * self.sy), white_tex, colorDiffuse='E607111E')
+        self.summary_panel = xbmcgui.ControlImage(0, int(10 * self.sy), self.screen_w, int(220 * self.sy), white_tex, colorDiffuse='E607111E')
         self.addControl(self.summary_panel)
         
         src_q = quality_counts_by_source(all_streams if all_streams is not None else streams)
@@ -2621,7 +2681,7 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
             else f"[COLOR FFFC9A45]EXTERNAL 4K:{src_q['External']['4K']} 1080p:{src_q['External']['1080p']} 720p:{src_q['External']['720p']}[/COLOR]"
         )
         self.source_summary = xbmcgui.ControlLabel(
-            summary_x + int(14 * self.sx), int(16 * self.sy), summary_w - int(28 * self.sx), int(78 * self.sy),
+            source_x, int(86 * self.sy), source_w, int(112 * self.sy),
             f"[COLOR FF10E6BC]INTERNAL  4K:{src_q['Internal']['4K']}  1080p:{src_q['Internal']['1080p']}  720p:{src_q['Internal']['720p']}[/COLOR][CR]{ext_summary}",
             font='font13', textColor='FFFFFFFF', alignment=0
         )
@@ -2633,20 +2693,20 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
             info = provider_counts.get(badge, {})
             status = info.get('status') or provider_status.get(provider_names[badge], 'not checked')
             if status == 'checked':
-                cache_parts.append(f"{badge} CACHED {info.get('cached', 0)}/{info.get('total', 0)}")
+                cache_parts.append(f"[COLOR FF65D98A][B]{badge}[/B][/COLOR]  CACHED {info.get('cached', 0)}  |  TOTAL {info.get('total', 0)}")
             elif status == 'disabled':
-                cache_parts.append(f'{badge} OFF')
+                cache_parts.append(f'[COLOR FFCBD5E1][B]{badge}[/B][/COLOR]  OFF  |  TOTAL {info.get("total", 0)}')
             elif status == 'needs authorization':
-                cache_parts.append(f'{badge} NEEDS AUTH')
+                cache_parts.append(f'[COLOR FFCBD5E1][B]{badge}[/B][/COLOR]  NEEDS AUTH  |  TOTAL {info.get("total", 0)}')
             elif status == 'no torrent hashes to check':
-                cache_parts.append(f'{badge} NO HASHES')
+                cache_parts.append(f'[COLOR FFCBD5E1][B]{badge}[/B][/COLOR]  NO HASHES  |  TOTAL 0')
             elif status == 'check failed' or status == 'account check failed':
-                cache_parts.append(f'{badge} CHECK FAILED')
+                cache_parts.append(f'[COLOR FFFF7B7B][B]{badge}[/B][/COLOR]  CHECK FAILED  |  TOTAL {info.get("total", 0)}')
             else:
-                cache_parts.append(f'{badge} NOT CHECKED')
-        cache_counts_text = 'CACHE (HITS/TOTAL): ' + '  |  '.join(cache_parts)
+                cache_parts.append(f'[COLOR FFCBD5E1][B]{badge}[/B][/COLOR]  NOT CHECKED  |  TOTAL {info.get("total", 0)}')
+        cache_counts_text = '[B]PROVIDER CACHE[/B][CR]' + '[CR]'.join(cache_parts)
         self.total_summary = xbmcgui.ControlLabel(
-            summary_x + int(14 * self.sx), int(94 * self.sy), summary_w - int(28 * self.sx), int(58 * self.sy),
+            provider_x, int(16 * self.sy), provider_w, int(196 * self.sy),
             f"[B]TOTAL {total_found}[/B]   |   4K {counts['4K']}   |   1080p {counts['1080p']}   |   720p {counts['720p']}[CR]{cache_counts_text}",
             font='font12', textColor='FFFFFFFF', alignment=0
         )
