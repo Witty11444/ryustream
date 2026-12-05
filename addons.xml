@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addons>
-<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.52" provider-name="RyuStream">
+<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.57" provider-name="RyuStream">
   <requires>
     <import addon="xbmc.python" version="3.0.0" />
     <import addon="script.module.requests" version="2.22.0" />
@@ -11,7 +11,28 @@
   </extension>
   <extension point="xbmc.service" library="service.py" start="login" />
   <extension point="xbmc.addon.metadata">
-    <news>v3.4.52:
+    <news>v3.4.57:
+- Moved INTERNAL and EXTERNAL scraper totals to the left side of the picker header
+- Kept provider CACHED/TOTAL counts grouped on the right side
+
+v3.4.56:
+- Fixed stream selection Menu Error by using Kodi-compatible progress updates
+- Moved the source and provider cache counts back to the right
+
+v3.4.55:
+- Playback progress shows the active scraper source and Debrid provider as each fallback is tried
+- Removed the separate "Playing next available source" notification
+- Shifted the provider cache summary toward the left
+
+v3.4.54:
+- Cache summary lists cached and total results on separate lines for AD, RD, TB, and PM
+- Scrape summary panel has more room for per-provider cache counts
+
+v3.4.53:
+- Scrape progress shows the total streams found and the current scraper source
+- Real-Debrid matches the requested episode file to its corresponding link in multi-file torrents
+
+v3.4.52:
 - Cache summary shows cached/checked counts separately for AD, RD, TB, and PM
 - Disabled, unauthorized, and failed provider checks have clear status labels
 - Fixed AllDebrid cache checks to POST hashes using BetterPOV's API format
