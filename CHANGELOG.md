@@ -1,3 +1,18 @@
+## [3.4.59] - 2026-12-05
+
+### Improved
+- Split MDBList watchlist, collection, and custom list browsing into separate Movies and TV Shows entries.
+- Split Trakt personal custom lists by Movies and TV Shows and load all pages of selected lists.
+
+## [3.4.58] - 2026-12-05
+
+### Added
+- Expanded My Lists with Trakt watchlist, collection, watched movies/shows, and custom lists.
+- Added Simkl Plan to Watch, Watching, Completed, On Hold, and Dropped shelves for shows/anime, plus completed movies.
+- Added WeTrakr planning, watching, waiting, playing, paused, watched, dropped, favorites, and custom lists.
+- Added MDBList watchlist, collection, and custom-list access with cursor pagination.
+- Added WeTrakr API key/version headers and paginated status/custom-list retrieval, following RedLight's API behavior.
+
 ## [3.4.52] - 2026-12-04
 
 ### Improved

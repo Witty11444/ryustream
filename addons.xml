@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addons>
-<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.57" provider-name="RyuStream">
+<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.85" provider-name="RyuStream">
   <requires>
     <import addon="xbmc.python" version="3.0.0" />
     <import addon="script.module.requests" version="2.22.0" />
@@ -11,74 +11,56 @@
   </extension>
   <extension point="xbmc.service" library="service.py" start="login" />
   <extension point="xbmc.addon.metadata">
-    <news>v3.4.57:
-- Moved INTERNAL and EXTERNAL scraper totals to the left side of the picker header
-- Kept provider CACHED/TOTAL counts grouped on the right side
+    <news>v3.4.75:
+- Replace number-entry Season/Episode dialogs with scrollable selections from TMDb.
+v3.4.74:
+- Rebuild right-click flow through MDBList, Trakt, Simkl, and WeTrakr managers, ordered by service.
+- Check remote membership before Add/Remove; add MDBList Watchlist and Library views, list management, status changes, ratings, and Home Hide/Show
+v3.4.73:
+- Added MDBList My Watchlist movie and TV views, with right-click Add/Remove based on current Watchlist membership.
+- Clear Watchlist cache after changes
+v3.4.72:
+- Fixed indentation in the Home context-menu code that prevented the add-on from opening.
+v3.4.71:
+- Fix MDBList Watchlist context action routing; it was incorrectly routed to WeTrakr and returned HTTP 400.
+v3.4.70:
+- Verify MDBList account access before saving OAuth tokens or showing authorization success.
+v3.4.69:
+- Match RedLight's MDBList device approval URL handling; QR opens the approval page with the code filled in.
+- Clarify that MDBList QR authorization requires an OAuth Client ID, not an API key.
+v3.4.68:
+- Complete MDBList QR device authorization with OAuth; no API key is requested after scanning.
+- MDBList requests and connected status use OAuth authorization
+v3.4.67:
+- Right-click service actions follow MDBList, Trakt, Simkl, WeTrakr order.
+- Show authorization prompts for disconnected services and list actions only for connected services
+v3.4.66:
+- Reorganized My Lists to follow the attached service tree and added service-specific list categories.
+- Kept unconnected services hidden from My Lists.
+v3.4.65:
+- Added MDBList My Lists, Liked Lists, Top / Popular Lists, and public list search.
+- Hid unavailable account actions in My Lists and Kodi right-click context menus; service actions follow Accounts settings order.
+- Added MDBList API-key fallback alongside OAuth and switched poster actions to Kodi's native context menu.
+v3.4.64:
+- Expanded Home poster right-click menu with Play / Select Source and status-aware Watched actions
+- Recognized Kodi context actions 101, 108, and 117, matching RedLight's right-click handling
+v3.4.63:
+- Fixed MDBList authorization and Watchlist / Collection requests to use OAuth bearer tokens, matching RedLight's API flow
+- Added MDBList token refresh and corrected Cloud Lists authorization gating
+- Kept the legacy API-key setting hidden; MDBList context actions now check the OAuth token
 
-v3.4.56:
-- Fixed stream selection Menu Error by using Kodi-compatible progress updates
-- Moved the source and provider cache counts back to the right
+v3.4.62:
+- Matched MDBList watchlist and collection add payloads to RedLight's typed IDs format, fixing HTTP 400 responses
+- Matched Trakt and Simkl add-result handling to RedLight and report already-listed items accurately
+- Routed Trakt Library and MDBList Collection through the same verified service handlers
 
-v3.4.55:
-- Playback progress shows the active scraper source and Debrid provider as each fallback is tried
-- Removed the separate "Playing next available source" notification
-- Shifted the provider cache summary toward the left
+v3.4.61:
+- Fixed MDBList Watchlist add requests to send TMDb IDs in the expected format
+- Show API error details when adding an item to a service fails
 
-v3.4.54:
-- Cache summary lists cached and total results on separate lines for AD, RD, TB, and PM
-- Scrape summary panel has more room for per-provider cache counts
-
-v3.4.53:
-- Scrape progress shows the total streams found and the current scraper source
-- Real-Debrid matches the requested episode file to its corresponding link in multi-file torrents
-
-v3.4.52:
-- Cache summary shows cached/checked counts separately for AD, RD, TB, and PM
-- Disabled, unauthorized, and failed provider checks have clear status labels
-- Fixed AllDebrid cache checks to POST hashes using BetterPOV's API format
-- Real-Debrid cache checks now use the account instant-availability endpoint, with Torrentio and DMM checks as fallbacks
-- Fixed TorBox cache checks to use BetterPOV's POST JSON format
-
-v3.4.51:
-- Fixed TorBox torrent creation to use the required multipart/form-data request format
-- TorBox HTTP errors now include the API's detail when available, including 403 account or plan restrictions
-
-v3.4.50:
-- Fixed playback handoff to start the resolved URL directly with its Kodi ListItem, following BetterPOV
-- Kept the video playlist populated for next-episode queueing
-
-v3.4.49:
-- Playback fallback exhausts the selected provider's sources before trying the next provider
-- Resolution attempts update the progress dialog without repeated provider error popups
-
-v3.4.48:
-- External scraping now uses Kodi's translated addons path and reports when CocoScrapers is unavailable
-- Provider-labeled cached rows fall back to other enabled Debrid providers if the selected provider cannot resolve the link
-- Updated the scraper default to Hybrid for new installations
-
-v3.4.47:
-- Provider rows now use the simpler CACHED / AD and UNCACHED / TB labels
-- Cache API failures remain visible in the summary so UNCACHED is not mistaken for a confirmed check
-
-v3.4.46:
-- Each authorized provider now has its own row labeled CACHED / AD, UNCACHED / RD, and so on
-- Selecting a provider row resolves the stream through that named provider
-
-v3.4.45:
-- Fixed stream rows showing every configured provider together; each verified cached provider now has its own row and badge
-- Uncached streams no longer display misleading provider badges
-
-v3.4.44:
-- Cached hits now appear as separate AD, RD, TB, and PM source rows; sorted by provider, quality, and descending size
-- Added a non-mutating AllDebrid instant-availability check
-
-v3.4.43:
-- Fixed TorBox API v1 HTTP 403 error (multipart/form-data)
-- Added automatic fallback to try next source (up to 5 sources) if a link fails
-
-v3.4.40:
-- Fixed TorBox ([TB]) API v1 cache check &amp; stream resolution
-- Added detailed Debrid API error messages</news>
+v3.4.60:
+- Separated mixed MDBList custom lists into Movies and TV Shows
+- Added RedLight-style right-click actions on Home posters for service lists, details, recommendations, and watched status</news>
     <summary lang="en_GB">RyuStream - Lightweight Debrid &amp; Cloud Media Hub</summary>
     <description lang="en_GB">Fast, ultra-lightweight Kodi video addon with QR Device Auth, Internal Scrapers, and Multi-Debrid support.</description>
     <platform>all</platform>
