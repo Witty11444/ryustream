@@ -203,7 +203,28 @@
                 <height>235</height>
                 <font>font13</font>
                 <textcolor>FFCBD5E1</textcolor>
-                <label>$INFO[Container.ListItem.Plot]</label>
+                <visible>Control.HasFocus(5001)</visible>
+                <label>$INFO[Container(5001).ListItem.Property(plot)]</label>
+            </control>
+            <control type="textbox" id="110">
+                <left>340</left>
+                <top>245</top>
+                <width>1500</width>
+                <height>235</height>
+                <font>font13</font>
+                <textcolor>FFCBD5E1</textcolor>
+                <visible>Control.HasFocus(5002)</visible>
+                <label>$INFO[Container(5002).ListItem.Property(plot)]</label>
+            </control>
+            <control type="textbox" id="111">
+                <left>340</left>
+                <top>245</top>
+                <width>1500</width>
+                <height>235</height>
+                <font>font13</font>
+                <textcolor>FFCBD5E1</textcolor>
+                <visible>Control.HasFocus(5003)</visible>
+                <label>$INFO[Container(5003).ListItem.Property(plot)]</label>
             </control>
         </control>
         <control type="group" id="8011">
@@ -306,7 +327,7 @@
                                 <aligny>center</aligny>
                                 <textcolor>FF10E6BC</textcolor>
                                 <visible>String.IsEqual(ListItem.Property(is_watched),true)</visible>
-                                <label>[B]✓ WATCHED[/B]</label>
+                                <label>[B]| WATCHED[/B]</label>
                             </control></itemlayout>
                         <focusedlayout width="255" height="400">
                             <control type="image">
@@ -374,7 +395,7 @@
                                 <aligny>center</aligny>
                                 <textcolor>FF10E6BC</textcolor>
                                 <visible>String.IsEqual(ListItem.Property(is_watched),true)</visible>
-                                <label>[B]✓ WATCHED[/B]</label>
+                                <label>[B]| WATCHED[/B]</label>
                             </control></focusedlayout>
                     </control>
                 </control>
@@ -464,7 +485,7 @@
                                 <aligny>center</aligny>
                                 <textcolor>FF10E6BC</textcolor>
                                 <visible>String.IsEqual(ListItem.Property(is_watched),true)</visible>
-                                <label>[B]✓ WATCHED[/B]</label>
+                                <label>[B]| WATCHED[/B]</label>
                             </control></itemlayout>
                         <focusedlayout width="255" height="400">
                             <control type="image">
@@ -532,7 +553,7 @@
                                 <aligny>center</aligny>
                                 <textcolor>FF10E6BC</textcolor>
                                 <visible>String.IsEqual(ListItem.Property(is_watched),true)</visible>
-                                <label>[B]✓ WATCHED[/B]</label>
+                                <label>[B]| WATCHED[/B]</label>
                             </control></focusedlayout>
                     </control>
                 </control>
@@ -599,7 +620,7 @@
                                 <aligny>center</aligny>
                                 <textcolor>FF10E6BC</textcolor>
                                 <visible>String.IsEqual(ListItem.Property(is_watched),true)</visible>
-                                <label>[B]✓ WATCHED[/B]</label>
+                                <label>[B]| WATCHED[/B]</label>
                             </control></itemlayout>
                         <focusedlayout width="255" height="400">
                             <control type="image">
@@ -652,7 +673,7 @@
                                 <aligny>center</aligny>
                                 <textcolor>FF10E6BC</textcolor>
                                 <visible>String.IsEqual(ListItem.Property(is_watched),true)</visible>
-                                <label>[B]✓ WATCHED[/B]</label>
+                                <label>[B]| WATCHED[/B]</label>
                             </control></focusedlayout>
                     </control>
                 </control>

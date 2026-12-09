@@ -1,6 +1,7 @@
-﻿<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <settings>
-    <category label="1. Debrid Accounts">
+    <category label="1. Debrid Accounts &amp; Scrapers">
         <setting label="[COLOR cyan]AllDebrid (Recommended)[/COLOR]" type="lsep"/>
         <setting id="enable_ad" type="bool" label="Enable AllDebrid Cloud" default="true"/>
         <setting id="ad_apikey" type="text" label="AllDebrid API Key" default="" enable="false"/>
@@ -21,10 +22,33 @@
         <setting id="scraper_mode" type="text" label="Scraper Engine" default="Internal" visible="false"/>
 
         <setting label="TH Support: LINE ID @631llmic | Global: ://buymeacoffee.com" type="lsep"/>
+
+        <setting label="[COLOR cyan]Scraper Sources[/COLOR]" type="lsep"/>
+        <setting id="internal_comet_url" type="text" label="Comet URL" default="https://feels.legal"/>
+        <setting id="enable_external_scraper" type="bool" label="Enable External Scrapers (CocoScrapers / POV)" default="false"/>
+        <setting type="action" label="Add / Check External Scraper (CocoScrapers)" action="RunPlugin(plugin://plugin.video.ryustream/?action=manage_external_scraper)" enable="eq(-1,false)"/>
+        <setting label="[COLOR gold]External Scraper List (CocoScrapers Active)[/COLOR]" type="lsep" visible="eq(-2,true)"/>
+        <setting id="external_coco_engine" type="text" label="   | External Provider Module" default="script.module.cocoscrapers (Torrent Providers)" enable="false" visible="eq(-3,true)"/>
+        <setting type="action" label="   | Configure CocoScrapers Providers..." action="RunPlugin(plugin://plugin.video.ryustream/?action=config_cocoscrapers)" visible="eq(-4,true)"/>
+        <setting type="sep"/>
+        <setting label="[COLOR cyan]TV Episode Scraper[/COLOR]" type="lsep"/>
+        <setting id="scrape_next_episode_prompt" type="bool" label="Ask before the current episode ends" default="true"/>
+        <setting id="scrape_next_episode_minutes" type="enum" label="Ask this many minutes before the end" values="1 minute|2 minutes|3 minutes|5 minutes|10 minutes|15 minutes|20 minutes|30 minutes" default="3" enable="eq(-1,true)"/>
+        <setting id="next_episode_track_tmdb_id" type="text" default="" visible="false"/>
+        <setting id="next_episode_track_season" type="text" default="" visible="false"/>
+        <setting id="next_episode_track_episode" type="text" default="" visible="false"/>
+        <setting id="next_episode_track_title" type="text" default="" visible="false"/>
+        <setting id="next_episode_track_path" type="text" default="" visible="false"/>
+        <setting id="next_episode_prompted_path" type="text" default="" visible="false"/>
+        <setting id="watched_track_tmdb_id" type="text" default="" visible="false"/>
+        <setting id="watched_track_media_type" type="text" default="" visible="false"/>
+        <setting id="watched_track_path" type="text" default="" visible="false"/>
+        <setting id="hidden_tmdb_items" type="text" default="" visible="false"/>
     </category>
 
     <category label="2. Trakt / Simkl / MDBList / WeTrakr">
         <setting label="[COLOR lime]Trakt.tv[/COLOR]" type="lsep"/>
+        <setting id="trakt_client_id" type="text" label="Trakt Client ID (optional; use your own app if activation is blocked)" default=""/>
         <setting id="trakt_token" type="text" label="Trakt Access Token" default="" enable="false"/>
         <setting type="action" label="&gt;&gt; Authorize Trakt (PIN) &lt;&lt;" action="RunPlugin(plugin://plugin.video.ryustream/?action=auth_trakt)"/>
         <setting type="sep"/>
@@ -35,7 +59,11 @@
         <setting type="sep"/>
 
         <setting label="[COLOR gold]MDBList.com[/COLOR]" type="lsep"/>
-        <setting id="mdblist_apikey" type="text" label="MDBList API Key" default=""/>
+        <setting id="mdblist_client_id" type="text" label="MDBList OAuth Client ID (not an API key; required for QR approval)" default=""/>
+        <setting id="mdblist_token" type="text" label="MDBList Access Token" default="" enable="false"/>
+        <setting id="mdblist_refresh" type="text" default="" visible="false"/>
+        <setting id="mdblist_user" type="text" label="MDBList User" default="-" enable="false"/>
+        <setting type="action" label="&gt;&gt; Authorize MDBList (Device Code) &lt;&lt;" action="RunPlugin(plugin://plugin.video.ryustream/?action=auth_mdblist)"/>
         <setting type="sep"/>
 
         <setting label="[COLOR cyan]WeTrakr[/COLOR]" type="lsep"/>
@@ -48,9 +76,20 @@
         <setting id="tmdb_apikey" type="text" label="TMDb API Key (v3)" default=""/>
     </category>
 
-    <category label="4. Subtitles (SubMaker)">
-        <setting label="[COLOR cyan]SubMaker ElfHosted subtitles[/COLOR]" type="lsep"/>
-        <setting id="submaker_url" type="text" label="SubMaker install / manifest URL (optional)" default=""/>
+    <category label="4. Subtitles">
+        <setting label="[COLOR cyan]SUBTITLES[/COLOR]" type="lsep"/>
+        <setting id="auto_enable_subtitles" type="bool" label="Auto Enable Subtitles" default="true"/>
+        <setting id="subtitle_provider" type="enum" label="- Subtitle Source" values="SubMaker ElfHosted|OpenSubtitles.com|Both (OpenSubtitles + SubMaker)|Local Subtitles" default="1"/>
+        <setting id="sub_notifications" type="bool" label="- Show Notifications" default="true"/>
+        <setting id="submaker_lang" type="enum" label="- Subtitle Language" values="All (From Manifest URL)|Thai (th)|English (en)|Thai + English|Japanese (ja)|Korean (ko)|Chinese (zh)|Spanish (es)|French (fr)|German (de)|Portuguese (pt)|Russian (ru)|Arabic (ar)|Indonesian (id)|Vietnamese (vi)|Hindi (hi)" default="1"/>
+
+        <setting label="[COLOR cyan]SUBMAKER[/COLOR]" type="lsep"/>
+        <setting id="submaker_url" type="text" label="- SubMaker Manifest URL" default=""/>
+
+        <setting label="[COLOR cyan]OPENSUBTITLES[/COLOR]" type="lsep"/>
+        <setting id="os_username" type="text" label="- Username" default=""/>
+        <setting id="os_password" type="text" option="hidden" label="- Password" default=""/>
+        <setting id="os_apikey" type="text" label="- Custom API Key (Optional)" default=""/>
     </category>
 
     <category label="5. Maintenance">
@@ -64,20 +103,5 @@
         <setting label="[COLOR cyan]Kodi Startup[/COLOR]" type="lsep"/>
         <setting id="auto_start_on_boot" type="bool" label="Open RyuStream automatically when Kodi starts" default="false"/>
         <setting id="asked_auto_start" type="bool" default="false" visible="false"/>
-    </category>
-
-    <category label="7. Playback &amp; Scraper">
-        <setting label="[COLOR cyan]TV Episode Scraper[/COLOR]" type="lsep"/>
-        <setting id="scrape_next_episode_prompt" type="bool" label="Ask before the current episode ends" default="true"/>
-        <setting id="scrape_next_episode_minutes" type="enum" label="Ask this many minutes before the end" values="1 minute|2 minutes|3 minutes|5 minutes|10 minutes|15 minutes|20 minutes|30 minutes" default="3" enable="eq(-1,true)"/>
-        <setting id="next_episode_track_tmdb_id" type="text" default="" visible="false"/>
-        <setting id="next_episode_track_season" type="text" default="" visible="false"/>
-        <setting id="next_episode_track_episode" type="text" default="" visible="false"/>
-        <setting id="next_episode_track_title" type="text" default="" visible="false"/>
-        <setting id="next_episode_track_path" type="text" default="" visible="false"/>
-        <setting id="next_episode_prompted_path" type="text" default="" visible="false"/>
-        <setting id="watched_track_tmdb_id" type="text" default="" visible="false"/>
-        <setting id="watched_track_media_type" type="text" default="" visible="false"/>
-        <setting id="watched_track_path" type="text" default="" visible="false"/>
     </category>
 </settings>
