@@ -257,7 +257,7 @@ def get_opensubtitles_com(media_type, imdb_id, season=1, episode=1, release_name
             'Api-Key': api_key,
             'Content-Type': 'application/json',
             'Accept': 'application/json',
-            'User-Agent': 'RyuStream v3.4.86'
+            'User-Agent': 'RyuStream v3.4.87'
         }
         try:
             login_res = SESSION.post(f'{base_url}/login', json={'username': username, 'password': password}, headers=headers, timeout=15)
