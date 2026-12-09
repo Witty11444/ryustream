@@ -21,7 +21,7 @@
   </extension>
 </addon>
 
-<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.86" provider-name="RyuStream">
+<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.87" provider-name="RyuStream">
   <requires>
     <import addon="xbmc.python" version="3.0.0" />
     <import addon="script.module.requests" version="2.22.0" />
@@ -32,77 +32,12 @@
   </extension>
   <extension point="xbmc.service" library="service.py" start="login" />
   <extension point="xbmc.addon.metadata">
-    <news>v3.4.86:
-- Move internal/external scraper and TV episode scraper settings into the Debrid settings category so they remain visible in Kodi.
-v3.4.85:
-- Add a configurable Trakt Client ID for device authorization and API calls when the bundled app is restricted.
-- Add a clear Trakt Watchlist Add / Remove action to the title context menu.
-- Expand title and episode context managers with account-aware Add / Remove, watched state, rating, and episode options.
-- Enable external scraping and confirm success after installation.
-v3.4.81:
-- Remove the separate RyuStream Debrid Engine progress popup; show the current source and provider below the TOTAL summary while resolving.
-- Add an External Scraper status/action in settings to enable CocoScrapers or open Kodi Add-ons to install or update it.
-v3.4.80:
-- Separate stream search progress from provider cache checking so AllDebrid cache lookup is not presented as an active scrape.
-- Keep source search status generic and update to cached-source checking before provider cache lookups begin.
-v3.4.79:
-- Hide scraper and cache-check API errors from the source display; show the same generic no-results notice style used by BetterPOV / RedLight.
-- Add External CocoScrapers enable setting and individual Internal source toggles for Torrentio, MediaFusion, Comet, Meteor, Torz, and Zilean.
-- Keep provider-separated source rows and their ordering unchanged.
-v3.4.78:
-- Split scraped streams into separate provider rows for AllDebrid, Real-Debrid, TorBox, and Premiumize, with provider-specific cached status.
-- Check Real-Debrid cache with Torrentio and AllDebrid cache with MediaFusion, following RedLight.
-- Resolve through the selected row provider and exhaust its remaining sources before trying another provider.
-v3.4.75:
-- Replace number-entry Season/Episode dialogs with scrollable selections from TMDb.
-v3.4.74:
-- Rebuild right-click flow through MDBList, Trakt, Simkl, and WeTrakr managers, ordered by service.
-- Check remote membership before Add/Remove; add MDBList Watchlist and Library views, list management, status changes, ratings, and Home Hide/Show
-v3.4.73:
-- Added MDBList My Watchlist movie and TV views, with right-click Add/Remove based on current Watchlist membership.
-- Clear Watchlist cache after changes
-v3.4.72:
-- Fixed indentation in the Home context-menu code that prevented the add-on from opening.
-v3.4.71:
-- Fix MDBList Watchlist context action routing; it was incorrectly routed to WeTrakr and returned HTTP 400.
-v3.4.70:
-- Verify MDBList account access before saving OAuth tokens or showing authorization success.
-v3.4.69:
-- Match RedLight's MDBList device approval URL handling; QR opens the approval page with the code filled in.
-- Clarify that MDBList QR authorization requires an OAuth Client ID, not an API key.
-v3.4.68:
-- Complete MDBList QR device authorization with OAuth; no API key is requested after scanning.
-- MDBList requests and connected status use OAuth authorization
-v3.4.67:
-- Right-click service actions follow MDBList, Trakt, Simkl, WeTrakr order.
-- Show authorization prompts for disconnected services and list actions only for connected services
-v3.4.66:
-- Reorganized My Lists to follow the attached service tree and added service-specific list categories.
-- Kept unconnected services hidden from My Lists.
-v3.4.65:
-- Added MDBList My Lists, Liked Lists, Top / Popular Lists, and public list search.
-- Hid unavailable account actions in My Lists and Kodi right-click context menus; service actions follow Accounts settings order.
-- Added MDBList API-key fallback alongside OAuth and switched poster actions to Kodi's native context menu.
-v3.4.64:
-- Expanded Home poster right-click menu with Play / Select Source and status-aware Watched actions
-- Recognized Kodi context actions 101, 108, and 117, matching RedLight's right-click handling
-v3.4.63:
-- Fixed MDBList authorization and Watchlist / Collection requests to use OAuth bearer tokens, matching RedLight's API flow
-- Added MDBList token refresh and corrected Cloud Lists authorization gating
-- Kept the legacy API-key setting hidden; MDBList context actions now check the OAuth token
-
-v3.4.62:
-- Matched MDBList watchlist and collection add payloads to RedLight's typed IDs format, fixing HTTP 400 responses
-- Matched Trakt and Simkl add-result handling to RedLight and report already-listed items accurately
-- Routed Trakt Library and MDBList Collection through the same verified service handlers
-
-v3.4.61:
-- Fixed MDBList Watchlist add requests to send TMDb IDs in the expected format
-- Show API error details when adding an item to a service fails
-
-v3.4.60:
-- Separated mixed MDBList custom lists into Movies and TV Shows
-- Added RedLight-style right-click actions on Home posters for service lists, details, recommendations, and watched status</news>
+    <news>v3.4.87 (2026-12-09)
+- Added OpenSubtitles.com support (Username/Password with optional custom API key & public fallback)
+- Added Auto-Enable Subtitles & active subtitle language notification on playback
+- Added CocoScrapers Season Pack support (sources_packs) with smart episode matching inside packs
+- Improved Real-Debrid resolver to reuse existing account torrents (bypassing HTTP 451) and fast-skip uncached torrents
+- Fixed Home plot overview display across all panels and cleaned up Season/Episode/Stream picker UI layouts</news>
     <summary lang="en_GB">RyuStream - Lightweight Debrid &amp; Cloud Media Hub</summary>
     <description lang="en_GB">Fast, ultra-lightweight Kodi video addon with QR Device Auth, Internal Scrapers, and Multi-Debrid support.</description>
     <platform>all</platform>

@@ -5,7 +5,7 @@ v3.4.87 (2026-12-09)
 - Improved Real-Debrid resolver to reuse existing account torrents (bypassing HTTP 451) and fast-skip uncached torrents
 - Fixed Home plot overview display across all panels and cleaned up Season/Episode/Stream picker UI layouts
 
-v3.4.86 (2026-12-07)
+v3.4.87 (2026-12-07)
 - Move internal/external scraper and TV episode scraper settings into the Debrid settings category so they remain visible in Kodi.
 
 v3.4.85 (2026-12-07)
