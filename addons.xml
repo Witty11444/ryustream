@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addons>
+
 <addon id="repository.ryustream" name="RyuStream Repository" version="1.1.5" provider-name="RyuStream">
   <requires>
     <import addon="xbmc.addon" version="12.0.0"/>
@@ -21,7 +22,7 @@
   </extension>
 </addon>
 
-<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.87" provider-name="RyuStream">
+<addon id="plugin.video.ryustream" name="RyuStream" version="3.4.88" provider-name="RyuStream">
   <requires>
     <import addon="xbmc.python" version="3.0.0" />
     <import addon="script.module.requests" version="2.22.0" />
@@ -32,12 +33,13 @@
   </extension>
   <extension point="xbmc.service" library="service.py" start="login" />
   <extension point="xbmc.addon.metadata">
-    <news>v3.4.87 (2026-12-09)
-- Added OpenSubtitles.com support (Username/Password with optional custom API key & public fallback)
-- Added Auto-Enable Subtitles & active subtitle language notification on playback
-- Added CocoScrapers Season Pack support (sources_packs) with smart episode matching inside packs
-- Improved Real-Debrid resolver to reuse existing account torrents (bypassing HTTP 451) and fast-skip uncached torrents
-- Fixed Home plot overview display across all panels and cleaned up Season/Episode/Stream picker UI layouts</news>
+    <news>v3.4.88 (2026-12-11)
+- Added full Real-Debrid OAuth2 Refresh Token support (auto-renews expired tokens without disconnecting)
+- Added ClearLogo OSD overlay (top-left movie/TV show transparent logos during playback)
+- Added Subtitle Loaded on-screen notifications
+- Added Two-Stage Scraping (fast 3-provider internal scrape first + compact orange/gold External Scrapers button)
+- Improved Season Pack detection and prioritized Season Packs right below CACHED streams
+- Removed intrusive 'try another link' popup during link fallback</news>
     <summary lang="en_GB">RyuStream - Lightweight Debrid &amp; Cloud Media Hub</summary>
     <description lang="en_GB">Fast, ultra-lightweight Kodi video addon with QR Device Auth, Internal Scrapers, and Multi-Debrid support.</description>
     <platform>all</platform>
