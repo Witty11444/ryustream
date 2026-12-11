@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addon id="plugin.video.ryustream" name="RyuStream" version="3.4.88" provider-name="RyuStream">
   <requires>
     <import addon="xbmc.python" version="3.0.0" />
