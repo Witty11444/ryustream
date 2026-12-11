@@ -1,0 +1,152 @@
+v3.4.87 (2026-12-09)
+- Added OpenSubtitles.com support (Username/Password with optional custom API key & public fallback)
+- Added Auto-Enable Subtitles & active subtitle language notification on playback
+- Added CocoScrapers Season Pack support (sources_packs) with smart episode matching inside packs
+- Improved Real-Debrid resolver to reuse existing account torrents (bypassing HTTP 451) and fast-skip uncached torrents
+- Fixed Home plot overview display across all panels and cleaned up Season/Episode/Stream picker UI layouts
+
+v3.4.87 (2026-12-07)
+- Move internal/external scraper and TV episode scraper settings into the Debrid settings category so they remain visible in Kodi.
+
+v3.4.85 (2026-12-07)
+- Add a Trakt Client ID setting and use it for device authorization and all Trakt API requests, so users can connect with their own Trakt app when the bundled app is restricted.
+
+v3.4.84 (2026-12-07)
+- Fix WeTrakr custom-list loading by requesting mixed items and filtering movies or shows; include page handling and useful API errors.
+- Add a clear Trakt Watchlist Add / Remove action to the title context menu.
+
+v3.4.83 (2026-12-07)
+- Add MDBList Top Lists and Search Lists plus Trakt Next Episodes and In Progress Episodes under My Lists.
+- Expand title and episode context managers with account-aware Add / Remove, watched state, rating, and episode options.
+- Check Trakt episode progress more reliably and only update Kodi watched indicators after the remote update succeeds.
+
+v3.4.82 (2026-12-07)
+- Make Add / Check External Scraper open Kodi's CocoScrapers repository path and wait for installation.
+- Enable external scraping and show a success message after CocoScrapers is detected.
+
+v3.4.81 (2026-12-07)
+- Remove the separate Debrid Engine popup; show the current source, provider, and attempt count below TOTAL while resolving.
+- Add a settings action to check CocoScrapers status, toggle external scraping, and open Kodi Add-ons to install or update it.
+
+v3.4.80 (2026-12-07)
+- Separate stream-search progress from provider cache checking so AllDebrid cache lookup is not shown as an active scrape.
+- Keep search progress generic and change to checking cached sources before provider cache lookups.
+
+v3.4.79 (2026-12-07)
+- Hide scraper and cache-check API errors from the source display; use a generic no-results notice like BetterPOV / RedLight.
+- Add an External CocoScrapers enable setting and individual Internal toggles for Torrentio, MediaFusion, Comet, Meteor, Torz, and Zilean.
+- Keep provider-separated source rows and ordering unchanged.
+
+v3.4.78 (2026-12-07)
+- Split every scraped torrent into one provider-specific row (AD, RD, TB, or PM) and show that provider and its own cache result on the row.
+- Check RD cache through Torrentio and AllDebrid cache through MediaFusion, following RedLight's provider-aware cache lookup.
+- Resolve each selected row only through its labeled provider; exhaust that provider's remaining rows before trying another provider.
+- Show the active provider and attempt count while resolving, and stop repeating misleading "trying next provider" notifications.
+
+v3.4.77 (2026-12-06)
+- Show Season choices as a horizontal, navigable full-screen row; keep Episode choices in a vertical, scrollable full-screen list.
+
+v3.4.76 (2026-12-06)
+- Retry Real-Debrid requests on app.real-debrid.com when api.real-debrid.com returns HTTP 451, following RedLight's alternate host.
+- Replace Season/Episode popups with a full-screen, scrollable picker using the stream-selection backdrop.
+
+v3.4.75 (2026-12-06)
+- Replace numeric Season/Episode popups with scrollable TMDb season and episode lists showing episode numbers, titles, air years, and runtimes.
+
+v3.4.74 (2026-12-06)
+- Rebuilt the right-click flow from title selection through service managers, with connected-service actions ordered MDBList, Trakt, Simkl, and WeTrakr.
+- Check account membership before showing Add or Remove actions; add My Watchlist and My Library movie/TV views, static-list management, custom-list management, status changes, watched state, and ratings.
+- Add Hide / Show for Home titles and clear list caches after service changes.
+
+v3.4.73 (2026-12-06)
+- Added MDBList My Watchlist movie and TV views so items added from the context menu appear in My Lists.
+- Check MDBList Watchlist membership on right-click; show Remove for saved items and Add for unsaved items.
+- Clear the cached MDBList Watchlist after adding or removing an item.
+
+v3.4.72 (2026-12-06)
+- Fixed an indentation error in Home context-menu code that prevented RyuStream from opening.
+
+v3.4.71 (2026-12-06)
+- Fixed the MDBList Watchlist context action routing to MDBList instead of WeTrakr, which caused HTTP 400 "Client not valid".
+
+v3.4.70 (2026-12-06)
+- Verify the MDBList access token against the account profile before saving it or showing a connected message; display the API error if validation fails.
+
+v3.4.69 (2026-12-06)
+- Match RedLight's MDBList device approval URL handling: scanning the QR opens the MDBList approval page with the code filled in when the service does not return a complete URL.
+- Clarify that MDBList QR authorization requires a registered OAuth Client ID, not an API key.
+
+v3.4.68 (2026-12-06)
+- Complete MDBList device-code authorization with its OAuth token; no API key is requested after scanning the QR code.
+- Removed the MDBList API-key fallback; MDBList requests and connected status now use OAuth authorization.
+
+v3.4.67 (2026-12-06)
+- Right-click service actions now follow MDBList, Trakt, Simkl, WeTrakr order.
+- Show an Authorize action for each service that is not connected; show add-to-list actions only for connected services.
+
+v3.4.66 (2026-12-06)
+- Reorganized My Lists to follow the attached service tree: MDBList, Trakt, Simkl, then WeTrakr.
+- Added service-specific categories for Trakt, Simkl, and WeTrakr, including watchlists, collections, custom lists, status shelves, recommendations, and list discovery where available.
+- Kept unconnected services hidden and MDBList list search inside its own category.
+
+v3.4.65 (2026-12-06)
+- Added MDBList My Lists, Liked Lists, Top / Popular Lists, and public list search.
+- Hid service entries without an authorized account from My Lists and poster context menus.
+- Ordered account actions as in Add-on settings and switched poster right-click to Kodi's native context menu.
+- Exposed MDBList API Key as an optional alternative to OAuth.
+
+v3.4.64 (2026-12-05)
+- Expanded Home poster right-click menu with Play / Select Source and a Watched action based on current status.
+- Recognized Kodi context actions 101, 108, and 117, matching RedLight's right-click handling.
+
+v3.4.63 (2026-12-05)
+- Fixed MDBList authorization and Watchlist / Collection requests to use OAuth bearer tokens, matching RedLight's API flow.
+- Added MDBList token refresh and corrected Cloud Lists authorization gating.
+- Kept the legacy API-key setting hidden; MDBList context actions now check the OAuth token.
+
+v3.4.62 (2026-12-05)
+- Matched MDBList watchlist and collection add payloads to RedLight's typed IDs format, fixing HTTP 400 responses.
+- Matched Trakt and Simkl add-result handling to RedLight and report already-listed items accurately.
+- Routed Trakt Library and MDBList Collection through the same service handlers.
+
+v3.4.61 (2026-12-05)
+- Fixed MDBList Watchlist add requests to send TMDb IDs in the expected format.
+- Added API error details to service add failures to make HTTP errors diagnosable.
+
+v3.4.60 (2026-12-05)
+- Fixed MDBList custom lists mixing movies and TV shows; mixed lists now ask which media type to open.
+- Added Home poster context actions inspired by RedLight: MDBList, Trakt, Simkl, WeTrakr, details, recommendations, watched status, and refresh.
+
+v3.4.41 (2026-12-02)
+- Added Auto-Fallback source playback (up to 5 subsequent sources on link failure).
+- Fixed TorBox API HTTP 403 error (added User-Agent header and verified v1 endpoints).
+
+v3.4.40 (2026-12-02)
+- Verified and fully aligned TorBox cache check and link resolution pipeline.
+- Enhanced TorBox API error handling with onscreen detail messages.
+
+
+v3.4.39 (2026-12-02)
+- Restored the Buy Me a Coffee support card in Debrid Cloud with keyboard focus and QR access to the support page.
+
+v3.4.38 (2026-12-02)
+- Fixed TorBox playback link resolution by selecting the actual video file ID from the user's torrent list.
+- Added visible TorBox API errors when a transfer or playback link cannot be resolved.
+- Clarified that WeTrakr does not expose watched history; RyuStream watched badges use local playback history, Trakt, and Simkl.
+
+v3.4.37 (2026-12-01)
+- Added: Visual watched badge (เนยโ€ WATCHED) directly on poster cards in custom WindowXML UI
+- Added: Automatic local watch history tracking in SQLite (works even with WeTrakr)
+- Fixed: Simkl and Trakt watched indicators sync across Home and Cloud Lists
+- Improved: Marked CocoScrapers strictly optional in repository metadata
+
+RyuStream 3.4.37
+
+- Add watched badges to movie and TV poster cards.
+- Apply Simkl, Trakt, and local watched history to home and cloud list cards.
+- Save completed RyuStream playback to local watched history.
+
+RyuStream 3.4.36
+
+- Check server cache for enabled TorBox and Premiumize accounts; confirmed hits appear first.
+- Run provider cache checks in the background to keep Kodi responsive.

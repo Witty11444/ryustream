@@ -1,0 +1,22 @@
+# RyuStream Project Rules & Release Workflow
+
+## 1. Communication & Architecture
+- Always reply to the user in **Thai** (ภาษาไทย).
+- Add-on ID: plugin.video.ryustream (Kodi 20/21, Python 3).
+- UI Architecture: Uses custom WindowXML (esources/skins/Default/1080i/ryu_home.xml), NOT standard Kodi directory views.
+- Features: Multi-Debrid (RD, AD, PM, TorBox) with QR Device Auth, Trakt/Simkl/WeTrakr sync, local SQLite watch tracking, optional CocoScrapers.
+- Keep code lightweight and memory-efficient for low-RAM Android TV boxes.
+- Always check CHANGELOG.md before making changes to understand recent updates.
+
+## 2. Mandatory Packaging & Changelog Rules (Every Release)
+Whenever bumping the version or packing a new .zip release, you MUST follow all of these steps strictly:
+1. **Update Changelog Everywhere:**
+   - Prepend the new version notes to both plugin.video.ryustream/changelog.txt and CHANGELOG.md.
+   - Update the <news> tag inside plugin.video.ryustream/addon.xml so Kodi displays "What's New".
+2. **Exact Zip Location & Kodi Standard Format:**
+   - Delete all old plugin.video.ryustream-*.zip files first.
+   - Build the new zip via Python (zipfile) or .NET (System.IO.Compression) using **forward slashes (/)** only (never Windows backslashes \), with plugin.video.ryustream/ as the root folder inside the zip.
+   - Save the final zip file **strictly inside the subfolder**: plugin.video.ryustream/plugin.video.ryustream-<version>.zip (NEVER leave it in the root repository folder).
+3. **Sync Repository Metadata & Docs:**
+   - Regenerate root ddons.xml (combining epository.ryustream/addon.xml and plugin.video.ryustream/addon.xml) and recalculate ddons.xml.md5 (lowercase UTF-8 without BOM).
+   - Update version numbers in index.html and README.md to match the new release.
