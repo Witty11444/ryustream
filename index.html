@@ -7,8 +7,9 @@
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #0f172a; color: #f8fafc; line-height: 1.6; padding: 20px; }
-    .container { max-width: 800px; margin: 0 auto; }
+    .container { max-width: 860px; margin: 0 auto; }
     header { text-align: center; padding: 40px 20px; background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%); border: 1px solid #334155; border-radius: 16px; margin-bottom: 24px; }
+    .logo { width: 96px; height: 96px; border-radius: 20px; margin: 0 auto 16px; display: block; box-shadow: 0 8px 24px rgba(0,0,0,0.4); }
     .badge { display: inline-block; background-color: #2563eb; color: #fff; font-size: 0.85rem; font-weight: 700; padding: 4px 12px; border-radius: 999px; margin-bottom: 12px; }
     h1 { font-size: 2.5rem; letter-spacing: 2px; margin-bottom: 10px; color: #38bdf8; }
     .services { color: #94a3b8; font-size: 0.95rem; margin-bottom: 12px; }
@@ -26,6 +27,11 @@
     strong { color: #ffffff; }
     code { background-color: #0f172a; color: #38bdf8; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 0.95em; }
     a { color: #38bdf8; }
+    .screenshots-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-top: 12px; }
+    .shot-item { background-color: #0f172a; border: 1px solid #334155; border-radius: 10px; overflow: hidden; text-align: center; transition: transform 0.2s, border-color 0.2s; }
+    .shot-item:hover { transform: translateY(-2px); border-color: #38bdf8; }
+    .shot-item img { width: 100%; height: auto; display: block; }
+    .shot-caption { padding: 10px; font-size: 0.9rem; color: #94a3b8; font-weight: 500; }
     .file-index { display: flex; flex-direction: column; gap: 8px; background-color: #0f172a; padding: 16px; border-radius: 8px; border: 1px solid #334155; }
     .file-index a { text-decoration: none; font-family: monospace; font-size: 1rem; }
     .file-index a:hover { text-decoration: underline; }
@@ -35,6 +41,7 @@
 <body>
 <div class="container">
   <header>
+    <img src="plugin.video.ryustream/icon.png" alt="RyuStream Logo" class="logo">
     <div class="badge">NEW RELEASE: v3.4.88</div>
     <h1>RYUSTREAM</h1>
     <p class="services">AllDebrid &bull; Real-Debrid &bull; Premiumize &bull; TorBox &bull; Trakt &bull; Simkl &bull; MDBList</p>
@@ -45,6 +52,29 @@
       <a href="https://www.buymeacoffee.com" target="_blank" rel="noopener" class="btn btn-coffee">Buy Me a Coffee</a>
     </div>
   </header>
+
+  <section class="card">
+    <h2>Screenshots</h2>
+    <div class="screenshots-grid">
+      <div class="shot-item">
+        <a href="screenshots/01-home.png" target="_blank"><img src="screenshots/01-home.png" alt="RyuStream Home" loading="lazy"></a>
+        <div class="shot-caption">Home &amp; Discovery Hub</div>
+      </div>
+      <div class="shot-item">
+        <a href="screenshots/02-debrid.png" target="_blank"><img src="screenshots/02-debrid.png" alt="Debrid Cloud" loading="lazy"></a>
+        <div class="shot-caption">Multi-Debrid Cloud Manager</div>
+      </div>
+      <div class="shot-item">
+        <a href="screenshots/03-more.png" target="_blank"><img src="screenshots/03-more.png" alt="Stream Picker" loading="lazy"></a>
+        <div class="shot-caption">Fast Two-Stage Stream Picker</div>
+      </div>
+      <div class="shot-item">
+        <a href="screenshots/04-qr.png" target="_blank"><img src="screenshots/04-qr.png" alt="QR Device Auth" loading="lazy"></a>
+        <div class="shot-caption">Instant QR Code Authorization</div>
+      </div>
+    </div>
+  </section>
+
   <section class="card">
     <h2>How to Install / Update</h2>
     <ul>
@@ -52,6 +82,7 @@
       <li><strong>New Users:</strong> Add <code>https://witty11444.github.io/ryustream/</code> as a source in Kodi File Manager, install <a href="repository.ryustream-1.1.5.zip" download>repository.ryustream-1.1.5.zip</a>, and install RyuStream from the repository.</li>
     </ul>
   </section>
+
   <section class="card">
     <h2>What's New in v3.4.88</h2>
     <ul>
@@ -60,11 +91,13 @@
       <li><strong>Two-Stage Scraping &amp; Season Packs:</strong> Fast 3-provider internal scrape first, one-click External Scrapers button, and prioritized Season Packs.</li>
     </ul>
   </section>
+
   <section class="card">
     <h2>Support &amp; Contact</h2>
     <p style="margin-bottom: 8px;"><strong>Thailand Users:</strong> Contact Admin via <strong>LINE ID: @631llmic</strong></p>
     <p><strong>Global Users:</strong> Enjoying RyuStream? Support on <a href="https://www.buymeacoffee.com" target="_blank" rel="noopener">Buy Me a Coffee</a></p>
   </section>
+
   <section class="card">
     <h2>Direct File Index (Kodi File Manager)</h2>
     <div class="file-index">
@@ -72,6 +105,7 @@
       <a href="plugin.video.ryustream-3.4.88.zip">plugin.video.ryustream-3.4.88.zip</a>
     </div>
   </section>
+
   <footer>
     <p><strong>Legal Disclaimer:</strong> RyuStream is a free, open-source (GPL-3.0) cloud management front-end for Kodi. It does not host, store, or distribute any media content. Metadata provided by TMDb.</p>
   </footer>
