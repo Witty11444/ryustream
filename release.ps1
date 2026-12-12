@@ -17,6 +17,12 @@ $note = Read-Host "Changelog Note (Enter for default)"
 if ([string]::IsNullOrWhiteSpace($note)) { $note = "Bug fixes and performance improvements" }
 $today = Get-Date -Format "yyyy-MM-dd"
 
+$snapDir = "C:\RyuStream_AutoBackups\Snapshot_$(Get-Date -Format 'yyyyMMdd_HHmmss')_v$newVer"
+if (Test-Path $kodiAddon) {
+    New-Item -ItemType Directory -Path $snapDir -Force | Out-Null
+    Copy-Item "$kodiAddon\*" -Destination $snapDir -Recurse -Force
+    Write-Host "[BACKUP] Saved full code snapshot to $snapDir" -ForegroundColor Yellow
+}
 if (Test-Path $kodiAddon) {
     Get-ChildItem $kodiAddon -Exclude "__pycache__","*.bak","*.pyc","*.zip" | ForEach-Object { Copy-Item $_.FullName -Destination $addonDir -Recurse -Force }
 }

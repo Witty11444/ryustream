@@ -2459,8 +2459,36 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 xbmc.log(f'[RyuStream] Could not attach SubMaker subtitles: {exc}', xbmc.LOGWARNING)
         try:
             _logo_url = fetch_tmdb_clearlogo(m_type, tmdb_id)
+            _poster_url = ''
+            try:
+                _tkey = get_tmdb_key()
+                if _tkey and tmdb_id and m_type in ('movie', 'tv'):
+                    _ck = f'tmdb_poster_v1_{m_type}_{tmdb_id}'
+                    _cp = get_cache(_ck)
+                    if isinstance(_cp, str):
+                        _poster_url = _cp
+                    else:
+                        _resp = requests.get('https://api.themoviedb.org/3/' + f'{m_type}/{tmdb_id}', params={'api_key': _tkey}, timeout=6)
+                        if _resp.ok:
+                            _pp = (_resp.json() or {}).get('poster_path') or ''
+                            if _pp:
+                                _poster_url = 'https://image.tmdb.org/t/p/w500' + _pp
+                        set_cache(_ck, _poster_url, ttl=86400)
+            except Exception:
+                pass
+            _art = {}
             if _logo_url:
-                play_li.setArt({'clearlogo': _logo_url, 'tvshow.clearlogo': _logo_url})
+                _art['clearlogo'] = _logo_url
+                _art['tvshow.clearlogo'] = _logo_url
+            if _poster_url:
+                _art['poster'] = _poster_url
+                _art['tvshow.poster'] = _poster_url
+                _art['thumb'] = _poster_url
+                _art['icon'] = _poster_url
+            if _art:
+                play_li.setArt(_art)
+            ADDON.setSetting('now_playing_clearlogo', _logo_url or '')
+            ADDON.setSetting('now_playing_poster', _poster_url or '')
         except Exception:
             pass
         play_li.setProperty('media_type', m_type)
@@ -4678,8 +4706,36 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 xbmc.log(f'[RyuStream] Could not attach SubMaker subtitles: {exc}', xbmc.LOGWARNING)
         try:
             _logo_url = fetch_tmdb_clearlogo(m_type, tmdb_id)
+            _poster_url = ''
+            try:
+                _tkey = get_tmdb_key()
+                if _tkey and tmdb_id and m_type in ('movie', 'tv'):
+                    _ck = f'tmdb_poster_v1_{m_type}_{tmdb_id}'
+                    _cp = get_cache(_ck)
+                    if isinstance(_cp, str):
+                        _poster_url = _cp
+                    else:
+                        _resp = requests.get('https://api.themoviedb.org/3/' + f'{m_type}/{tmdb_id}', params={'api_key': _tkey}, timeout=6)
+                        if _resp.ok:
+                            _pp = (_resp.json() or {}).get('poster_path') or ''
+                            if _pp:
+                                _poster_url = 'https://image.tmdb.org/t/p/w500' + _pp
+                        set_cache(_ck, _poster_url, ttl=86400)
+            except Exception:
+                pass
+            _art = {}
             if _logo_url:
-                play_li.setArt({'clearlogo': _logo_url, 'tvshow.clearlogo': _logo_url})
+                _art['clearlogo'] = _logo_url
+                _art['tvshow.clearlogo'] = _logo_url
+            if _poster_url:
+                _art['poster'] = _poster_url
+                _art['tvshow.poster'] = _poster_url
+                _art['thumb'] = _poster_url
+                _art['icon'] = _poster_url
+            if _art:
+                play_li.setArt(_art)
+            ADDON.setSetting('now_playing_clearlogo', _logo_url or '')
+            ADDON.setSetting('now_playing_poster', _poster_url or '')
         except Exception:
             pass
         play_li.setProperty('media_type', m_type)
