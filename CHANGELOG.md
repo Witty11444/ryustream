@@ -1,3 +1,6 @@
+## v3.4.91 (2026-12-12)
+- Bug fixes and performance improvements
+
 ## v3.4.90 (2026-12-12)
 - Bug fixes and performance improvements
 

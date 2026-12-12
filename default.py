@@ -586,8 +586,58 @@ def fetch_tmdb_season(tmdb_id, season_number):
     except Exception as exc:
         xbmc.log(f'[RyuStream] TMDb season lookup failed: {exc}', xbmc.LOGDEBUG)
     return None
-def rd_api_request(method, endpoint, **kwargs):
-    """Try RedLight's alternate Real-Debrid host when the API host returns HTTP 451."""
+def refresh_rd_token():
+    client_id = ADDON.getSetting('rd_client_id').strip()
+    client_secret = ADDON.getSetting('rd_client_secret').strip()
+    refresh_token = ADDON.getSetting('rd_refresh_token').strip()
+    if not (client_id and client_secret and refresh_token):
+        return ''
+    try:
+        tok_url = 'https://api.real-debrid.com/oauth/v2/token'
+        tok_data = {
+            'client_id': client_id,
+            'client_secret': client_secret,
+            'code': refresh_token,
+            'grant_type': 'http://oauth.net/grant_type/device/1.0'
+        }
+        res = SESSION.post(tok_url, data=tok_data, timeout=10)
+        if res.status_code == 200:
+            tokens = res.json()
+            new_access = str(tokens.get('access_token') or '')
+            if new_access:
+                ADDON.setSetting('rd_apikey', new_access)
+                if tokens.get('refresh_token'):
+                    ADDON.setSetting('rd_refresh_token', str(tokens['refresh_token']))
+                xbmc.log('[RyuStream] Real-Debrid token refreshed successfully', xbmc.LOGINFO)
+                return new_access
+    except Exception as exc:
+        xbmc.log(f'[RyuStream] Real-Debrid token refresh failed: {exc}', xbmc.LOGWARNING)
+    return ''
+
+def fetch_tmdb_clearlogo(media_type, tmdb_id):
+    tmdb_key = get_tmdb_key()
+    if not tmdb_key or not tmdb_id or media_type not in ('movie', 'tv'):
+        return ''
+    cache_key = f'tmdb_clearlogo_v1_{media_type}_{tmdb_id}'
+    cached = get_cache(cache_key)
+    if isinstance(cached, str):
+        return cached
+    try:
+        url = 'https://api.themoviedb.org/3/' + f'{media_type}/{tmdb_id}/images'
+        res = SESSION.get(url, params={'api_key': tmdb_key, 'include_image_language': 'en,th,null'}, timeout=6)
+        if res.ok:
+            logos = res.json().get('logos') or []
+            en_logos = [l for l in logos if l.get('iso_639_1') == 'en'] or logos
+            if en_logos and en_logos[0].get('file_path'):
+                logo_url = 'https://image.tmdb.org/t/p/original' + str(en_logos[0]['file_path'])
+                set_cache(cache_key, logo_url)
+                return logo_url
+    except Exception:
+        pass
+    set_cache(cache_key, '')
+    return ''
+
+def rd_api_request(method, endpoint, retry_auth=True, **kwargs):
     api_bases = (
         'https://api.real-debrid.com/rest/1.0',
         'https://app.real-debrid.com/rest/1.0',
@@ -595,9 +645,21 @@ def rd_api_request(method, endpoint, **kwargs):
     response = None
     for index, base in enumerate(api_bases):
         response = SESSION.request(method, f'{base}/{endpoint.lstrip("/")}', **kwargs)
+        if response.status_code == 401 and retry_auth:
+            new_token = refresh_rd_token()
+            if new_token:
+                headers = dict(kwargs.get('headers') or {})
+                if 'Authorization' in headers:
+                    headers['Authorization'] = f'Bearer {new_token}'
+                    kwargs['headers'] = headers
+                params = dict(kwargs.get('params') or {})
+                if 'auth_token' in params:
+                    params['auth_token'] = new_token
+                    kwargs['params'] = params
+                return rd_api_request(method, endpoint, retry_auth=False, **kwargs)
         if response.status_code != 451 or index == len(api_bases) - 1:
             return response
-        xbmc.log('[RyuStream] Real-Debrid API host returned 451; retrying app.real-debrid.com', xbmc.LOGWARNING)
+        xbmc.log('[RyuStream] Real-Debrid API host returned 451; retrying https://real-debrid.com', xbmc.LOGWARNING)
     return response
 class FullscreenSeasonPickerDialog(xbmcgui.WindowDialog):
     """Show seasons as a horizontally navigable full-screen row of poster cards like Redlight."""
@@ -1020,6 +1082,10 @@ def stream_quality_bucket(stream):
 def quality_counts(streams):
     counts = {'4K': 0, '1080p': 0, '720p': 0}
     for stream in streams:
+        if stream.get('source_type') == 'Action':
+            btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+            self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
+            continue
         bucket = stream_quality_bucket(stream)
         if bucket:
             counts[bucket] += 1
@@ -1031,6 +1097,10 @@ def quality_counts_by_source(streams):
         'External': {'4K': 0, '1080p': 0, '720p': 0},
     }
     for stream in streams:
+        if stream.get('source_type') == 'Action':
+            btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+            self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
+            continue
         bucket = stream_quality_bucket(stream)
         if not bucket:
             continue
@@ -1184,6 +1254,10 @@ def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episo
     """Annotate streams with verified provider server-cache hits before showing picker."""
     unique_hashes = sorted(set(_stream_hash(stream) for stream in streams if _stream_hash(stream)))
     for stream in streams:
+        if stream.get('source_type') == 'Action':
+            btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+            self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
+            continue
         stream['server_cached_by'] = []
         stream['rd_account_cached'] = False
         stream['cache_providers_checked'] = []
@@ -1223,6 +1297,10 @@ def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episo
             checked.append(name)
             provider_status[name] = 'server cache checked'
             for stream in streams:
+                if stream.get('source_type') == 'Action':
+                    btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+                    self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
+                    continue
                 info_hash = _stream_hash(stream)
                 stream['cache_providers_checked'].append(name)
                 if info_hash and hits.get(info_hash) is True:
@@ -1240,6 +1318,10 @@ def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episo
             checked.append('Real-Debrid account')
             provider_status['Real-Debrid'] = 'server cache checked; account cloud checked'
             for stream in streams:
+                if stream.get('source_type') == 'Action':
+                    btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+                    self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
+                    continue
                 info_hash = _stream_hash(stream)
                 stream['cache_providers_checked'].append('Real-Debrid')
                 stream['rd_account_cached'] = bool(info_hash and info_hash in rd_hashes)
@@ -1257,6 +1339,10 @@ def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episo
         safe_error = f'HTTP {status_code}' if status_code else type(e).__name__
         xbmc.log(f'[RyuStream] Real-Debrid account-cache lookup failed: {safe_error}', xbmc.LOGWARNING)
     for stream in streams:
+        if stream.get('source_type') == 'Action':
+            btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+            self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
+            continue
         stream['server_cached'] = bool(stream['server_cached_by'])
     # Match RedLight: a source becomes one row per authorized provider. Each
     # row carries only that provider's cache state and resolver identity.
@@ -1268,6 +1354,10 @@ def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episo
         ('PM', 'Premiumize', 'enable_pm', 'pm_apikey'),
     )
     for stream in streams:
+        if stream.get('source_type') == 'Action':
+            btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+            self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
+            continue
         info_hash = _stream_hash(stream)
         for badge, name, enabled_id, token_id in provider_specs:
             if not ADDON.getSettingBool(enabled_id) or not ADDON.getSetting(token_id).strip():
@@ -1670,7 +1760,11 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                     }
                     tok_res = SESSION.post(tok_url, data=tok_data, timeout=8).json()
                     if tok_res.get('access_token'):
-                        ADDON.setSetting('rd_apikey', tok_res['access_token'])
+                        ADDON.setSetting('rd_apikey', str(tok_res['access_token']))
+                        ADDON.setSetting('rd_client_id', str(creds.get('client_id') or ''))
+                        ADDON.setSetting('rd_client_secret', str(creds.get('client_secret') or ''))
+                        if tok_res.get('refresh_token'):
+                            ADDON.setSetting('rd_refresh_token', str(tok_res['refresh_token']))
                         qr_dlg.close()
                         xbmcgui.Dialog().notification('Real-Debrid', 'Connected via QR Code!', xbmcgui.NOTIFICATION_INFO, 4000)
                         if on_success:
@@ -2229,7 +2323,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         internal_enabled = True
         external_allowed = ADDON.getSettingBool('enable_external_scraper')
         scrape_dialog = ScrapeBackdropDialog(m_title, backdrop)
-        scrape_dialog.update_status('Searching Internal & External (CocoScrapers)...', '4K / 1080p / 720p')
+        scrape_dialog.update_status('Searching Internal Scrapers (Torrentio / Comet / Torz)...', '4K / 1080p / 720p')
         scrape_dialog.show()
         xbmc.sleep(250)
         result = {'streams': [], 'errors': [], 'cache_summary': None, 'phase': 'scrape'}
@@ -2265,24 +2359,35 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             result['phase'] = 'cache'
             try: result['cache_summary'] = mark_provider_cache(result['streams'], get_imdb_id(tmdb_id, m_type), m_type, season, episode)
             except Exception: result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
-        w = threading.Thread(target=scrape, args=(True, external_allowed), daemon=True); w.start()
+        w = threading.Thread(target=scrape, args=(True, False), daemon=True); w.start()
         while w.is_alive(): xbmc.sleep(100)
         scrape_dialog.close()
-        ext_done = bool(external_allowed)
+        ext_done = False
         while True:
             all_streams = result['streams']
             cache_summary = result.get('cache_summary') or {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
             counts = quality_counts(all_streams)
             source_counts = {'Internal': sum(1 for i in all_streams if any(s.startswith('Internal /') for s in i.get('sources',[]))), 'External': sum(1 for i in all_streams if any(s.startswith('External /') for s in i.get('sources',[])))}
             streams = balance_scraper_sources(apply_quality_filter(all_streams, self.quality_mode))
-            if not streams and not (external_allowed and not ext_done):
+            streams.sort(key=lambda s: (0 if s.get('cache_status') == 'CACHED' else 1, 0 if ('[SEASON PACK]' in str(s.get('name', '')) or '[SEASON PACK]' in str(s.get('label', ''))) else 1))
+            if not streams and ext_done:
                 xbmcgui.Dialog().notification('RyuStream', 'No streams found.', xbmcgui.NOTIFICATION_INFO, 4000); return
-            if not streams and external_allowed and not ext_done: sel = -2
+            if not streams and not ext_done: sel = -2
             else:
-                ext_st = 'press RIGHT / E to search' if (external_allowed and not ext_done) else ('disabled' if not external_allowed else str(source_counts['External']))
-                picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, streams, source_counts, ext_st, len(all_streams), all_streams=all_streams, cache_summary=cache_summary, can_search_external=(external_allowed and not ext_done))
+                ext_st = 'Click top item / Press RIGHT' if not ext_done else str(source_counts['External'])
+                display_streams = list(streams)
+                has_ext_btn = False
+                if not ext_done:
+                    has_ext_btn = True
+                    display_streams.insert(0, {'label': '[B][COLOR FFFFD700]+ Search External Scrapers (CocoScrapers)[/COLOR][/B]', 'name': '+ Search External Scrapers (CocoScrapers)', 'source_type': 'Action', 'scraper': 'External', 'sources': ['Action'], 'quality': '4K', 'size_gb': 0})
+                picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, display_streams, source_counts, ext_st, len(all_streams), all_streams=all_streams, cache_summary=cache_summary, can_search_external=(not ext_done))
                 sel = picker.choose()
+                if has_ext_btn and sel == 0:
+                    sel = -2
+                elif has_ext_btn and sel > 0:
+                    sel -= 1
                 if sel == -2:
+                    ADDON.setSettingBool('enable_external_scraper', True)
                     del picker; ext_done = True
                     ed = ScrapeBackdropDialog(m_title, backdrop); ed.update_status('Searching External Scrapers...', 'CocoScrapers'); ed.show()
                     ew = threading.Thread(target=scrape, args=(False, True), daemon=True); ew.start()
@@ -2347,9 +2452,17 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     ))
                 if subtitle_paths:
                     play_li.setSubtitles(subtitle_paths)
+                    sub_names = ', '.join([os.path.basename(p) for p in subtitle_paths[:2]])
+                    xbmcgui.Dialog().notification('RyuStream Subtitles', f'Loaded {len(subtitle_paths)} sub(s): {sub_names}', xbmcgui.NOTIFICATION_INFO, 4000)
                     xbmc.log(f'[RyuStream] attached {len(subtitle_paths)} SubMaker subtitle(s)', xbmc.LOGINFO)
             except Exception as exc:
                 xbmc.log(f'[RyuStream] Could not attach SubMaker subtitles: {exc}', xbmc.LOGWARNING)
+        try:
+            _logo_url = fetch_tmdb_clearlogo(m_type, tmdb_id)
+            if _logo_url:
+                play_li.setArt({'clearlogo': _logo_url, 'tvshow.clearlogo': _logo_url})
+        except Exception:
+            pass
         play_li.setProperty('media_type', m_type)
         play_li.setProperty('tmdb_id', str(tmdb_id or ''))
         ADDON.setSetting('watched_track_tmdb_id', str(tmdb_id or ''))
@@ -2390,6 +2503,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                             subs = xbmc.Player().getAvailableSubtitleStreams() or []
                             if subs:
                                 xbmc.Player().setSubtitleStream(len(subs) - 1)
+                                xbmcgui.Dialog().notification('Subtitles Active', 'External subtitle enabled', xbmcgui.NOTIFICATION_INFO, 3000)
                         except Exception:
                             pass
                         break
@@ -3865,7 +3979,11 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                     }
                     tok_res = SESSION.post(tok_url, data=tok_data, timeout=8).json()
                     if tok_res.get('access_token'):
-                        ADDON.setSetting('rd_apikey', tok_res['access_token'])
+                        ADDON.setSetting('rd_apikey', str(tok_res['access_token']))
+                        ADDON.setSetting('rd_client_id', str(creds.get('client_id') or ''))
+                        ADDON.setSetting('rd_client_secret', str(creds.get('client_secret') or ''))
+                        if tok_res.get('refresh_token'):
+                            ADDON.setSetting('rd_refresh_token', str(tok_res['refresh_token']))
                         qr_dlg.close()
                         xbmcgui.Dialog().notification('Real-Debrid', 'Connected via QR Code!', xbmcgui.NOTIFICATION_INFO, 4000)
                         if on_success:
@@ -4424,7 +4542,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         internal_enabled = True
         external_allowed = ADDON.getSettingBool('enable_external_scraper')
         scrape_dialog = ScrapeBackdropDialog(m_title, backdrop)
-        scrape_dialog.update_status('Searching Internal & External (CocoScrapers)...', '4K / 1080p / 720p')
+        scrape_dialog.update_status('Searching Internal Scrapers (Torrentio / Comet / Torz)...', '4K / 1080p / 720p')
         scrape_dialog.show()
         xbmc.sleep(250)
         result = {'streams': [], 'errors': [], 'cache_summary': None, 'phase': 'scrape'}
@@ -4460,24 +4578,35 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             result['phase'] = 'cache'
             try: result['cache_summary'] = mark_provider_cache(result['streams'], get_imdb_id(tmdb_id, m_type), m_type, season, episode)
             except Exception: result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
-        w = threading.Thread(target=scrape, args=(True, external_allowed), daemon=True); w.start()
+        w = threading.Thread(target=scrape, args=(True, False), daemon=True); w.start()
         while w.is_alive(): xbmc.sleep(100)
         scrape_dialog.close()
-        ext_done = bool(external_allowed)
+        ext_done = False
         while True:
             all_streams = result['streams']
             cache_summary = result.get('cache_summary') or {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
             counts = quality_counts(all_streams)
             source_counts = {'Internal': sum(1 for i in all_streams if any(s.startswith('Internal /') for s in i.get('sources',[]))), 'External': sum(1 for i in all_streams if any(s.startswith('External /') for s in i.get('sources',[])))}
             streams = balance_scraper_sources(apply_quality_filter(all_streams, self.quality_mode))
-            if not streams and not (external_allowed and not ext_done):
+            streams.sort(key=lambda s: (0 if s.get('cache_status') == 'CACHED' else 1, 0 if ('[SEASON PACK]' in str(s.get('name', '')) or '[SEASON PACK]' in str(s.get('label', ''))) else 1))
+            if not streams and ext_done:
                 xbmcgui.Dialog().notification('RyuStream', 'No streams found.', xbmcgui.NOTIFICATION_INFO, 4000); return
-            if not streams and external_allowed and not ext_done: sel = -2
+            if not streams and not ext_done: sel = -2
             else:
-                ext_st = 'press RIGHT / E to search' if (external_allowed and not ext_done) else ('disabled' if not external_allowed else str(source_counts['External']))
-                picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, streams, source_counts, ext_st, len(all_streams), all_streams=all_streams, cache_summary=cache_summary, can_search_external=(external_allowed and not ext_done))
+                ext_st = 'Click top item / Press RIGHT' if not ext_done else str(source_counts['External'])
+                display_streams = list(streams)
+                has_ext_btn = False
+                if not ext_done:
+                    has_ext_btn = True
+                    display_streams.insert(0, {'label': '[B][COLOR FFFFD700]+ Search External Scrapers (CocoScrapers)[/COLOR][/B]', 'name': '+ Search External Scrapers (CocoScrapers)', 'source_type': 'Action', 'scraper': 'External', 'sources': ['Action'], 'quality': '4K', 'size_gb': 0})
+                picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, display_streams, source_counts, ext_st, len(all_streams), all_streams=all_streams, cache_summary=cache_summary, can_search_external=(not ext_done))
                 sel = picker.choose()
+                if has_ext_btn and sel == 0:
+                    sel = -2
+                elif has_ext_btn and sel > 0:
+                    sel -= 1
                 if sel == -2:
+                    ADDON.setSettingBool('enable_external_scraper', True)
                     del picker; ext_done = True
                     ed = ScrapeBackdropDialog(m_title, backdrop); ed.update_status('Searching External Scrapers...', 'CocoScrapers'); ed.show()
                     ew = threading.Thread(target=scrape, args=(False, True), daemon=True); ew.start()
@@ -4542,9 +4671,17 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     ))
                 if subtitle_paths:
                     play_li.setSubtitles(subtitle_paths)
+                    sub_names = ', '.join([os.path.basename(p) for p in subtitle_paths[:2]])
+                    xbmcgui.Dialog().notification('RyuStream Subtitles', f'Loaded {len(subtitle_paths)} sub(s): {sub_names}', xbmcgui.NOTIFICATION_INFO, 4000)
                     xbmc.log(f'[RyuStream] attached {len(subtitle_paths)} SubMaker subtitle(s)', xbmc.LOGINFO)
             except Exception as exc:
                 xbmc.log(f'[RyuStream] Could not attach SubMaker subtitles: {exc}', xbmc.LOGWARNING)
+        try:
+            _logo_url = fetch_tmdb_clearlogo(m_type, tmdb_id)
+            if _logo_url:
+                play_li.setArt({'clearlogo': _logo_url, 'tvshow.clearlogo': _logo_url})
+        except Exception:
+            pass
         play_li.setProperty('media_type', m_type)
         play_li.setProperty('tmdb_id', str(tmdb_id or ''))
         ADDON.setSetting('watched_track_tmdb_id', str(tmdb_id or ''))
@@ -4585,6 +4722,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                             subs = xbmc.Player().getAvailableSubtitleStreams() or []
                             if subs:
                                 xbmc.Player().setSubtitleStream(len(subs) - 1)
+                                xbmcgui.Dialog().notification('Subtitles Active', 'External subtitle enabled', xbmcgui.NOTIFICATION_INFO, 3000)
                         except Exception:
                             pass
                         break
@@ -6024,6 +6162,10 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.addControl(self.focus_bottom)
         self.list_items = []
         for stream in streams:
+            if stream.get('source_type') == 'Action':
+                btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+                self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
+                continue
             source_tags = {'internal': [], 'external': [], 'other': []}
             for source in stream.get('sources', []):
                 source_text = str(source)
