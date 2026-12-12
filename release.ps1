@@ -32,7 +32,7 @@ foreach ($rf in @("default.py", "addon.xml", "CHANGELOG.txt")) {
 $esc = [regex]::Escape($curVer)
 foreach ($xf in @("$addonDir\addon.xml", "$dir\addon.xml", "$dir\addons.xml", "$dir\index.html")) {
     if (Test-Path $xf) {
-        $t = [System.IO.File]::ReadAllText($xf).TrimStart([char]0xFEFF) -replace $esc, $newVer
+        $t = [System.IO.File]::ReadAllText($xf).TrimStart([char]0xFEFF) -replace '3\.\d+\.\d+', $newVer
         if ($xf -like "*addon*.xml") { $t = [regex]::Replace($t, '(?s)<news>.*?</news>', "<news>v$newVer ($today)`n- $note</news>") }
         [System.IO.File]::WriteAllText($xf, $t, $utf8NoBom)
     }
