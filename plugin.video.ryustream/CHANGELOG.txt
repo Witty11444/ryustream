@@ -1,5 +1,5 @@
 v3.4.89 (2026-12-12)
-- ข้อความอัปเดต (Changelog Note)
+- Bug fixes and performance improvements
 
 v3.4.87 (2026-12-09)
 - Added OpenSubtitles.com support (Username/Password with optional custom API key & public fallback)

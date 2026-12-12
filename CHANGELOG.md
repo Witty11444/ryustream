@@ -1,4 +1,7 @@
 ## v3.4.89 (2026-12-12)
+- Bug fixes and performance improvements
+
+## v3.4.89 (2026-12-12)
 - ข้อความอัปเดต (Changelog Note)
 
 ## [3.4.59] - 2026-12-05

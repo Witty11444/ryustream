@@ -85,76 +85,51 @@ def _monitor_next_episode():
     monitor = xbmc.Monitor()
     player = RyuPlayer()
     last_path = ''
-    _osd_was_playing = False
-    _osd_start_ts = 0.0
-    _osd_intro_hidden = False
-    _osd_last_toggle = 0.0
     while not monitor.abortRequested():
         try:
-            _is_playing = player.isPlayingVideo()
-            _cur_file = (player.getPlayingFile() or '') if _is_playing else ''
-            _ryu_file = _setting('watched_track_path')
-            if _is_playing and _ryu_file and _cur_file.lower().rstrip('/') == _ryu_file.lower().rstrip('/'):
-                _now = time.monotonic()
-                _info_on = xbmc.getCondVisibility('Player.ShowInfo')
-                if not _osd_was_playing:
-                    _osd_was_playing = True
-                    _osd_start_ts = _now
-                    _osd_intro_hidden = False
-                    if not _info_on and (_now - _osd_last_toggle) >= 0.8:
-                        xbmc.executebuiltin('Action(Info)')
-                        _osd_last_toggle = _now
-                else:
-                    _paused = xbmc.getCondVisibility('Player.Paused')
-                    if _paused:
-                        _osd_intro_hidden = True
-                        if not _info_on and (_now - _osd_last_toggle) >= 0.8:
-                            xbmc.executebuiltin('Action(Info)')
-                            _osd_last_toggle = _now
-                    else:
-                        if not _osd_intro_hidden:
-                            if (_now - _osd_start_ts) >= 6.0:
-                                _osd_intro_hidden = True
-                                if _info_on and (_now - _osd_last_toggle) >= 0.8:
-                                    xbmc.executebuiltin('Action(Info)')
-                                    _osd_last_toggle = _now
-                        elif _info_on and (_now - _osd_last_toggle) >= 0.8:
-                            xbmc.executebuiltin('Action(Info)')
-                            _osd_last_toggle = _now
-            elif not _is_playing:
-                _osd_was_playing = False
-                _osd_intro_hidden = False
-            if _setting('scrape_next_episode_prompt') == 'false' or not _is_playing:
+            if _setting('scrape_next_episode_prompt') == 'false' or not player.isPlayingVideo():
                 last_path = ''
+                monitor.waitForAbort(1.0)
                 continue
-            playing_path = _cur_file
+
+            playing_path = player.getPlayingFile()
             tracked_path = _setting('next_episode_track_path')
             if not playing_path or playing_path.lower() != tracked_path.lower():
+                monitor.waitForAbort(1.0)
                 continue
             if playing_path != last_path:
                 last_path = playing_path
+
             tmdb_id = _setting('next_episode_track_tmdb_id')
             season = _setting('next_episode_track_season')
             episode = _setting('next_episode_track_episode')
             if not (tmdb_id and season.isdigit() and episode.isdigit()):
+                monitor.waitForAbort(1.0)
                 continue
             try:
                 choice = max(0, min(7, int(_setting('scrape_next_episode_minutes') or '3')))
             except ValueError:
                 choice = 3
             minutes = (1, 2, 3, 5, 10, 15, 20, 30)[choice]
+
             total = player.getTotalTime()
             current = player.getTime()
             remaining = total - current
             already_prompted = _setting('next_episode_prompted_path') == playing_path
             if total > 0 and 0 < remaining <= minutes * 60 and not already_prompted:
+                # Mark before dispatch so the one-second monitor loop cannot open duplicates.
                 ADDON.setSetting('next_episode_prompted_path', playing_path)
-                query = urllib.parse.urlencode({'action': 'ask_next_episode', 'tmdb_id': tmdb_id, 'season': season, 'episode': episode, 'title': _setting('next_episode_track_title') or 'TV Show'})
+                query = urllib.parse.urlencode({
+                    'action': 'ask_next_episode',
+                    'tmdb_id': tmdb_id,
+                    'season': season,
+                    'episode': episode,
+                    'title': _setting('next_episode_track_title') or 'TV Show',
+                })
                 xbmc.executebuiltin(f'RunPlugin({PLUGIN_URL}?{query})')
         except Exception as exc:
             xbmc.log(f'[RyuStream] next-episode monitor: {exc}', xbmc.LOGWARNING)
-        finally:
-            monitor.waitForAbort(0.25)
+        monitor.waitForAbort(1.0)
 
 
 if __name__ == '__main__':
