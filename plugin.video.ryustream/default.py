@@ -2229,7 +2229,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         internal_enabled = True
         external_allowed = ADDON.getSettingBool('enable_external_scraper')
         scrape_dialog = ScrapeBackdropDialog(m_title, backdrop)
-        scrape_dialog.update_status('Searching Internal & External (CocoScrapers)...', '4K / 1080p / 720p')
+        scrape_dialog.update_status('Searching Internal Scrapers...', '4K / 1080p / 720p')
         scrape_dialog.show()
         xbmc.sleep(250)
         result = {'streams': [], 'errors': [], 'cache_summary': None, 'phase': 'scrape'}
@@ -2265,22 +2265,22 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             result['phase'] = 'cache'
             try: result['cache_summary'] = mark_provider_cache(result['streams'], get_imdb_id(tmdb_id, m_type), m_type, season, episode)
             except Exception: result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
-        w = threading.Thread(target=scrape, args=(True, external_allowed), daemon=True); w.start()
+        w = threading.Thread(target=scrape, args=(True, False), daemon=True); w.start()
         while w.is_alive(): xbmc.sleep(100)
         scrape_dialog.close()
-        ext_done = bool(external_allowed)
+        ext_done = False
         while True:
             all_streams = result['streams']
             cache_summary = result.get('cache_summary') or {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
             counts = quality_counts(all_streams)
             source_counts = {'Internal': sum(1 for i in all_streams if any(s.startswith('Internal /') for s in i.get('sources',[]))), 'External': sum(1 for i in all_streams if any(s.startswith('External /') for s in i.get('sources',[])))}
             streams = balance_scraper_sources(apply_quality_filter(all_streams, self.quality_mode))
-            if not streams and not (external_allowed and not ext_done):
+            if not streams and not (not ext_done):
                 xbmcgui.Dialog().notification('RyuStream', 'No streams found.', xbmcgui.NOTIFICATION_INFO, 4000); return
-            if not streams and external_allowed and not ext_done: sel = -2
+            if not streams and not ext_done: sel = -2
             else:
-                ext_st = 'press RIGHT / E to search' if (external_allowed and not ext_done) else ('disabled' if not external_allowed else str(source_counts['External']))
-                picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, streams, source_counts, ext_st, len(all_streams), all_streams=all_streams, cache_summary=cache_summary, can_search_external=(external_allowed and not ext_done))
+                ext_st = 'click button / RIGHT / E' if not ext_done else str(source_counts['External'])
+                picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, streams, source_counts, ext_st, len(all_streams), all_streams=all_streams, cache_summary=cache_summary, can_search_external=(not ext_done))
                 sel = picker.choose()
                 if sel == -2:
                     del picker; ext_done = True
@@ -2322,8 +2322,40 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             xbmcgui.Dialog().notification('Debrid Error', 'All attempted stream sources failed to resolve', xbmcgui.NOTIFICATION_ERROR, 5000)
             return
         selected_stream = streams[resolved_stream_index]
-        play_li = xbmcgui.ListItem(label=m_title, path=stream_url)
+        play_li = xbmcgui.ListItem()
+        play_li.setContentLookup(False)
+        play_li.setLabel(str(m_title))
         set_video_info(play_li, m_title)
+        try:
+            _ep = 'tv' if str(m_type) == 'tv' else 'movie'
+            _art_poster = str(li.getArt('poster') or li.getArt('thumb') or '')
+            _art_fanart = str(li.getArt('fanart') or backdrop or '')
+            if tmdb_id and (not _art_poster or not _art_fanart):
+                _meta = fetch_tmdb_detail(_ep, tmdb_id)
+                if isinstance(_meta, dict):
+                    if not _art_poster and _meta.get('poster_path'):
+                        _art_poster = f"https://image.tmdb.org/t/p/w500{_meta['poster_path']}"
+                    if not _art_fanart and _meta.get('backdrop_path'):
+                        _art_fanart = f"https://image.tmdb.org/t/p/original{_meta['backdrop_path']}"
+            _art_dict = {'poster': _art_poster, 'thumb': _art_poster, 'icon': _art_poster, 'fanart': _art_fanart, 'clearlogo': '', 'banner': '', 'clearart': '', 'landscape': '', 'discart': ''}
+            if _ep == 'tv':
+                _art_dict.update({'tvshow.poster': _art_poster, 'season.poster': _art_poster, 'tvshow.clearlogo': ''})
+            play_li.setArt(_art_dict)
+            xbmc.log(f'[RyuStream] OSD Poster applied: {_art_poster}', xbmc.LOGINFO)
+            try:
+                _vtag = play_li.getVideoInfoTag(offscreen=True)
+                _vtag.setMediaType('episode' if _ep == 'tv' else 'movie')
+                _vtag.setTitle(str(m_title))
+                if _ep == 'tv':
+                    _vtag.setTvShowTitle(str(m_title))
+                    _vtag.setSeason(int(season or 1))
+                    _vtag.setEpisode(int(episode or 1))
+                if tmdb_id:
+                    _vtag.setUniqueID(str(tmdb_id), 'tmdb', True)
+            except Exception:
+                pass
+        except Exception as _art_exc:
+            xbmc.log(f'[RyuStream] Could not set playback artwork: {_art_exc}', xbmc.LOGWARNING)
         sub_provider = ADDON.getSetting('subtitle_provider')
         manifest_url = ADDON.getSetting('submaker_url').strip()
         has_os = True
@@ -2380,7 +2412,8 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             self.close()
         xbmc.sleep(150)
         if not queue_after_current:
-            xbmc.Player().play(video_playlist)
+            play_li.setPath(stream_url)
+            xbmc.Player().play(play_li.getPath(), play_li)
             if manifest_url:
                 for _ in range(25):
                     xbmc.sleep(300)
@@ -4424,7 +4457,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         internal_enabled = True
         external_allowed = ADDON.getSettingBool('enable_external_scraper')
         scrape_dialog = ScrapeBackdropDialog(m_title, backdrop)
-        scrape_dialog.update_status('Searching Internal & External (CocoScrapers)...', '4K / 1080p / 720p')
+        scrape_dialog.update_status('Searching Internal Scrapers...', '4K / 1080p / 720p')
         scrape_dialog.show()
         xbmc.sleep(250)
         result = {'streams': [], 'errors': [], 'cache_summary': None, 'phase': 'scrape'}
@@ -4460,22 +4493,22 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             result['phase'] = 'cache'
             try: result['cache_summary'] = mark_provider_cache(result['streams'], get_imdb_id(tmdb_id, m_type), m_type, season, episode)
             except Exception: result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
-        w = threading.Thread(target=scrape, args=(True, external_allowed), daemon=True); w.start()
+        w = threading.Thread(target=scrape, args=(True, False), daemon=True); w.start()
         while w.is_alive(): xbmc.sleep(100)
         scrape_dialog.close()
-        ext_done = bool(external_allowed)
+        ext_done = False
         while True:
             all_streams = result['streams']
             cache_summary = result.get('cache_summary') or {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
             counts = quality_counts(all_streams)
             source_counts = {'Internal': sum(1 for i in all_streams if any(s.startswith('Internal /') for s in i.get('sources',[]))), 'External': sum(1 for i in all_streams if any(s.startswith('External /') for s in i.get('sources',[])))}
             streams = balance_scraper_sources(apply_quality_filter(all_streams, self.quality_mode))
-            if not streams and not (external_allowed and not ext_done):
+            if not streams and not (not ext_done):
                 xbmcgui.Dialog().notification('RyuStream', 'No streams found.', xbmcgui.NOTIFICATION_INFO, 4000); return
-            if not streams and external_allowed and not ext_done: sel = -2
+            if not streams and not ext_done: sel = -2
             else:
-                ext_st = 'press RIGHT / E to search' if (external_allowed and not ext_done) else ('disabled' if not external_allowed else str(source_counts['External']))
-                picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, streams, source_counts, ext_st, len(all_streams), all_streams=all_streams, cache_summary=cache_summary, can_search_external=(external_allowed and not ext_done))
+                ext_st = 'click button / RIGHT / E' if not ext_done else str(source_counts['External'])
+                picker = FullscreenStreamPickerDialog(m_title, backdrop, counts, streams, source_counts, ext_st, len(all_streams), all_streams=all_streams, cache_summary=cache_summary, can_search_external=(not ext_done))
                 sel = picker.choose()
                 if sel == -2:
                     del picker; ext_done = True
@@ -4517,8 +4550,40 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             xbmcgui.Dialog().notification('Debrid Error', 'All attempted stream sources failed to resolve', xbmcgui.NOTIFICATION_ERROR, 5000)
             return
         selected_stream = streams[resolved_stream_index]
-        play_li = xbmcgui.ListItem(label=m_title, path=stream_url)
+        play_li = xbmcgui.ListItem()
+        play_li.setContentLookup(False)
+        play_li.setLabel(str(m_title))
         set_video_info(play_li, m_title)
+        try:
+            _ep = 'tv' if str(m_type) == 'tv' else 'movie'
+            _art_poster = str(li.getArt('poster') or li.getArt('thumb') or '')
+            _art_fanart = str(li.getArt('fanart') or backdrop or '')
+            if tmdb_id and (not _art_poster or not _art_fanart):
+                _meta = fetch_tmdb_detail(_ep, tmdb_id)
+                if isinstance(_meta, dict):
+                    if not _art_poster and _meta.get('poster_path'):
+                        _art_poster = f"https://image.tmdb.org/t/p/w500{_meta['poster_path']}"
+                    if not _art_fanart and _meta.get('backdrop_path'):
+                        _art_fanart = f"https://image.tmdb.org/t/p/original{_meta['backdrop_path']}"
+            _art_dict = {'poster': _art_poster, 'thumb': _art_poster, 'icon': _art_poster, 'fanart': _art_fanart, 'clearlogo': '', 'banner': '', 'clearart': '', 'landscape': '', 'discart': ''}
+            if _ep == 'tv':
+                _art_dict.update({'tvshow.poster': _art_poster, 'season.poster': _art_poster, 'tvshow.clearlogo': ''})
+            play_li.setArt(_art_dict)
+            xbmc.log(f'[RyuStream] OSD Poster applied: {_art_poster}', xbmc.LOGINFO)
+            try:
+                _vtag = play_li.getVideoInfoTag(offscreen=True)
+                _vtag.setMediaType('episode' if _ep == 'tv' else 'movie')
+                _vtag.setTitle(str(m_title))
+                if _ep == 'tv':
+                    _vtag.setTvShowTitle(str(m_title))
+                    _vtag.setSeason(int(season or 1))
+                    _vtag.setEpisode(int(episode or 1))
+                if tmdb_id:
+                    _vtag.setUniqueID(str(tmdb_id), 'tmdb', True)
+            except Exception:
+                pass
+        except Exception as _art_exc:
+            xbmc.log(f'[RyuStream] Could not set playback artwork: {_art_exc}', xbmc.LOGWARNING)
         sub_provider = ADDON.getSetting('subtitle_provider')
         manifest_url = ADDON.getSetting('submaker_url').strip()
         has_os = True
@@ -4575,7 +4640,8 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             self.close()
         xbmc.sleep(150)
         if not queue_after_current:
-            xbmc.Player().play(video_playlist)
+            play_li.setPath(stream_url)
+            xbmc.Player().play(play_li.getPath(), play_li)
             if manifest_url:
                 for _ in range(25):
                     xbmc.sleep(300)
@@ -6099,10 +6165,30 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.addControl(self.source_summary)
         self.addControl(self.total_summary)
         self.addControl(self.resolve_status)
+        self.ext_btn = None
+        self.ext_bg = None
+        self.ext_border = None
+        self.ext_focused = False
+        if self.can_search_external:
+            _bx, _by, _bw, _bh = int(18 * self.sx), int(92 * self.sy), max(int(380 * self.sx), summary_x - int(48 * self.sx)), int(52 * self.sy)
+            _pad = max(3, int(4 * self.sy))
+            self.ext_border = xbmcgui.ControlImage(_bx - _pad, _by - _pad, _bw + (_pad * 2), _bh + (_pad * 2), white_tex, colorDiffuse='FFFFFFFF')
+            self.ext_border.setVisible(False)
+            self.addControl(self.ext_border)
+            self.ext_bg = xbmcgui.ControlImage(_bx, _by, _bw, _bh, white_tex, colorDiffuse='FFFF9E2C')
+            self.addControl(self.ext_bg)
+            self.ext_btn = xbmcgui.ControlButton(
+                _bx, _by, _bw, _bh,
+                '[B]ENABLE EXTERNAL (COCOSCRAPERS)  ►[/B]',
+                focusTexture='', noFocusTexture='',
+                textColor='FF07111E', focusedColor='FF07111E',
+                alignment=6, font='font13'
+            )
+            self.addControl(self.ext_btn)
 
     def show_resolving(self):
         """Turn the picker into a compact status view while resolving the selected row."""
-        for control in (self.list_control, self.focus_band, self.focus_top, self.focus_bottom, self.page_label):
+        for control in (self.list_control, self.focus_band, self.focus_top, self.focus_bottom, self.page_label, self.ext_btn, self.ext_bg, self.ext_border):
             try:
                 control.setVisible(False)
             except Exception:
@@ -6125,6 +6211,10 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         xbmc.log(f'[RyuStream] fullscreen ControlList ready items={len(self.list_items)} focus={self.list_control.getSelectedPosition()} screen={self.screen_w}x{self.screen_h} internal={self.source_counts["Internal"]} external={self.external_status} total={self.total_found}', xbmc.LOGINFO)
 
     def onClick(self, control_id):
+        if self.ext_btn and control_id == self.ext_btn.getId():
+            self.selected_index = -2
+            self.close()
+            return
         self._select_current()
 
     def _select_current(self):
@@ -6167,11 +6257,36 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         action_id = action.getId()
         button_code = action.getButtonCode()
         xbmc.log(f'[RyuStream] picker action id={action_id} button={button_code}', xbmc.LOGDEBUG)
+        if self.can_search_external and (action_id == 2 or button_code in (69, 101)):
+            self.selected_index = -2
+            self.close()
+            return
         if action_id == 7:
+            if getattr(self, 'ext_focused', False) and self.can_search_external:
+                self.selected_index = -2
+                self.close()
+                return
             self._select_current()
         elif action_id == 3:
+            if not getattr(self, 'ext_focused', False) and self.can_search_external and self.list_control.getSelectedPosition() <= 0:
+                self.ext_focused = True
+                if self.ext_border: self.ext_border.setVisible(True)
+                if self.ext_bg: self.ext_bg.setColorDiffuse('FF10E6BC')
+                if self.ext_btn: self.ext_btn.setLabel('[B]▶  SEARCH EXTERNAL (COCOSCRAPERS)  [ENTER][/B]')
+                self.focus_band.setVisible(False); self.focus_top.setVisible(False); self.focus_bottom.setVisible(False)
+                return
+            if getattr(self, 'ext_focused', False):
+                return
             self._move_selection(-1)
         elif action_id == 4:
+            if getattr(self, 'ext_focused', False):
+                self.ext_focused = False
+                if self.ext_border: self.ext_border.setVisible(False)
+                if self.ext_bg: self.ext_bg.setColorDiffuse('FFFF9E2C')
+                if self.ext_btn: self.ext_btn.setLabel('[B]ENABLE EXTERNAL (COCOSCRAPERS)  ►[/B]')
+                self.focus_band.setVisible(True); self.focus_top.setVisible(True); self.focus_bottom.setVisible(True)
+                self._update_focus_band()
+                return
             self._move_selection(1)
         elif action_id == 5 or button_code == 33:
             now = time.monotonic()

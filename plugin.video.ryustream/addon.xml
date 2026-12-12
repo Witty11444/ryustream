@@ -1,21 +1,17 @@
-<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<?xml version="3.4.89" encoding="UTF-8" standalone="yes"?>
 <addon id="plugin.video.ryustream" name="RyuStream" version="3.4.88" provider-name="RyuStream">
   <requires>
     <import addon="xbmc.python" version="3.0.0" />
     <import addon="script.module.requests" version="2.22.0" />
-    <import addon="script.module.cocoscrapers" version="1.0.0" optional="true" />
+    <import addon="script.module.cocoscrapers" version="3.4.89.0" optional="true" />
   </requires>
   <extension point="xbmc.python.pluginsource" library="default.py">
     <provides>video</provides>
   </extension>
   <extension point="xbmc.service" library="service.py" start="login" />
   <extension point="xbmc.addon.metadata">
-    <news>v3.4.87 (2026-12-09)
-- Added OpenSubtitles.com support (Username/Password with optional custom API key & public fallback)
-- Added Auto-Enable Subtitles & active subtitle language notification on playback
-- Added CocoScrapers Season Pack support (sources_packs) with smart episode matching inside packs
-- Improved Real-Debrid resolver to reuse existing account torrents (bypassing HTTP 451) and fast-skip uncached torrents
-- Fixed Home plot overview display across all panels and cleaned up Season/Episode/Stream picker UI layouts</news>
+    <news>v3.4.89 (2026-12-12)
+- ข้อความอัปเดต (Changelog Note)</news>
     <summary lang="en_GB">RyuStream - Lightweight Debrid &amp; Cloud Media Hub</summary>
     <description lang="en_GB">Fast, ultra-lightweight Kodi video addon with QR Device Auth, Internal Scrapers, and Multi-Debrid support.</description>
     <platform>all</platform>
