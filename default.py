@@ -33,6 +33,7 @@ SIMKL_CLIENT_ID = "39e8640b6f1a60aaf60f3f3313475e830517badab8048a4e52ff2d10deb2b
 WETRAKR_CLIENT_ID = "8ac53de31ef0beb3aeaad25bd23cf7e6ce6ffee20869cb0f0cb65de8ae034da8"
 MDBLIST_OAUTH_DEVICE_URL = 'https://api.mdblist.com/oauth/device-authorization/'
 MDBLIST_OAUTH_TOKEN_URL = 'https://api.mdblist.com/oauth/token/'
+MDBLIST_CLIENT_ID = "wljyp4BSg5RmRIfplIVZsWEIo8KmBZRY86LhqKR6"
 SESSION = requests.Session()
 _retries = Retry(total=3, connect=3, read=3, status=3, status_forcelist=(429, 500, 502, 503, 504), backoff_factor=0.3)
 SESSION.mount('https://', HTTPAdapter(pool_maxsize=100, max_retries=_retries))
@@ -51,7 +52,7 @@ def mdblist_request(method, endpoint, json_data=None, params=None, retry_auth=Tr
                                json=json_data, params=request_params, timeout=12)
     if response.status_code == 401 and retry_auth:
         refresh = ADDON.getSetting('mdblist_refresh').strip()
-        client_id = ADDON.getSetting('mdblist_client_id').strip()
+        client_id = (ADDON.getSetting('mdblist_client_id') or MDBLIST_CLIENT_ID).strip()
         if refresh and client_id:
             refreshed = SESSION.post(MDBLIST_OAUTH_TOKEN_URL, data={
                 'grant_type': 'refresh_token', 'refresh_token': refresh, 'client_id': client_id
@@ -222,6 +223,7 @@ def init_db():
         c = conn.cursor()
         c.execute('CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, data TEXT, expires INTEGER)')
         c.execute('CREATE TABLE IF NOT EXISTS watched_history (media_type TEXT NOT NULL, tmdb_id TEXT NOT NULL, watched_at INTEGER NOT NULL, PRIMARY KEY (media_type, tmdb_id))')
+        c.execute('CREATE TABLE IF NOT EXISTS playback_progress (media_type TEXT NOT NULL, tmdb_id TEXT NOT NULL, season INTEGER NOT NULL DEFAULT 0, episode INTEGER NOT NULL DEFAULT 0, resume_percent REAL NOT NULL DEFAULT 0, curr_time REAL NOT NULL DEFAULT 0, total_time REAL NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (media_type, tmdb_id, season, episode))')
         conn.commit()
         conn.close()
 def get_cache(key):
@@ -282,7 +284,7 @@ def get_opensubtitles_com(media_type, imdb_id, season=1, episode=1, release_name
                 if release_name:
                     params['query'] = release_name[:120]
 
-                search_res = SESSION.get(f'{base_url}/subtitles', params=params, headers=headers, timeout=15)
+                search_res = SESSION.get(f'{base_url}/subtitles', params=params, headers=headers, timeout=5)
                 search_res.raise_for_status()
                 items = search_res.json().get('data', [])
                 if lang_mode == '3':
@@ -304,7 +306,7 @@ def get_opensubtitles_com(media_type, imdb_id, season=1, episode=1, release_name
                     dl_link = dl_res.json().get('link', '')
                     if not dl_link:
                         continue
-                    srt_res = SESSION.get(dl_link, timeout=20)
+                    srt_res = SESSION.get(dl_link, timeout=5)
                     srt_res.raise_for_status()
                     target = os.path.join(temp_dir, f'ryustream_os_api_{idx}_{lang_code}.srt')
                     fh = xbmcvfs.File(target, 'wb')
@@ -321,7 +323,8 @@ def get_opensubtitles_com(media_type, imdb_id, season=1, episode=1, release_name
     return get_submaker_subtitles(public_manifest, media_type, imdb_id, season, episode, release_name)
 
 def get_submaker_subtitles(manifest_url, media_type, imdb_id, season=1, episode=1, release_name='', size_bytes=None, video_hash=''):
-    """Download subtitle files from SubMaker ElfHosted based on its configured manifest settings."""
+    """Download subtitle files from SubMaker ElfHosted: 1 match when submaker_lang matches, up to 3 fallback."""
+    import time as _sub_time
     manifest_url = (manifest_url or '').strip()
     if not manifest_url or not imdb_id:
         return []
@@ -344,7 +347,7 @@ def get_submaker_subtitles(manifest_url, media_type, imdb_id, season=1, episode=
     if video_hash:
         params['videoHash'] = str(video_hash).lower()
     try:
-        response = SESSION.get(url, params=params, timeout=15)
+        response = SESSION.get(url, params=params, timeout=5)
         response.raise_for_status()
         subtitles = response.json().get('subtitles', [])
     except Exception as exc:
@@ -354,8 +357,7 @@ def get_submaker_subtitles(manifest_url, media_type, imdb_id, season=1, episode=
         xbmc.log('[RyuStream] SubMaker ElfHosted returned 0 subtitles for this title.', xbmc.LOGINFO)
         return []
 
-    # จัดลำดับซับตามภาษาที่ตั้งไว้ใน Settings (ถ้าตั้งไว้) โดยไม่ตัดซับที่ ElfHosted ส่งมาทิ้ง
-    lang_mode = ADDON.getSetting('submaker_lang')
+    lang_mode = (ADDON.getSetting('submaker_lang') or '0').strip()
     lang_aliases = {
         '1': ('th', 'tha', 'thai'),
         '2': ('en', 'eng', 'english'),
@@ -367,16 +369,29 @@ def get_submaker_subtitles(manifest_url, media_type, imdb_id, season=1, episode=
         '8': ('fr', 'fre', 'fra', 'french'),
         '9': ('de', 'ger', 'deu', 'german'),
     }
+
+    def _sub_lang_text(s):
+        return str(s.get('lang') or s.get('language') or s.get('id') or '').lower()
+
+    matched_preferred_lang = False
     if lang_mode in lang_aliases:
         targets = lang_aliases[lang_mode]
-        subtitles.sort(key=lambda s: 0 if any(t in str(s.get('lang') or s.get('language') or s.get('id') or '').lower() for t in targets) else 1)
+        filtered = [s for s in subtitles if any(t in _sub_lang_text(s) for t in targets)]
+        if filtered:
+            filtered.sort(key=lambda s: next((i for i, t in enumerate(targets) if t in _sub_lang_text(s)), 99))
+            subtitles = filtered
+            matched_preferred_lang = True
     elif lang_mode and lang_mode != '0':
-        custom_l = lang_mode.strip().lower()
-        subtitles.sort(key=lambda s: 0 if custom_l in str(s.get('lang') or s.get('language') or s.get('id') or '').lower() else 1)
+        custom_l = lang_mode.lower()
+        filtered = [s for s in subtitles if custom_l in _sub_lang_text(s)]
+        if filtered:
+            subtitles = filtered
+            matched_preferred_lang = True
 
     subtitle_paths = []
     temp_dir = xbmcvfs.translatePath('special://temp')
-    for index, subtitle in enumerate(subtitles[:8]):
+    max_subs_per_call = 1 if matched_preferred_lang else 3
+    for index, subtitle in enumerate(subtitles[:max_subs_per_call]):
         subtitle_url = str(subtitle.get('url') or '')
         sub_parts = urllib.parse.urlsplit(subtitle_url)
         if sub_parts.scheme not in ('http', 'https') or not sub_parts.netloc:
@@ -386,11 +401,17 @@ def get_submaker_subtitles(manifest_url, media_type, imdb_id, season=1, episode=
         lang_tag = re.sub(r'[^a-zA-Z0-9_-]', '', str(subtitle.get('lang') or subtitle.get('language') or f'sub{index}'))[:15]
         target = os.path.join(temp_dir, f'ryustream_elfhost_{index}_{lang_tag}.{ext}')
         try:
-            sub_response = SESSION.get(subtitle_url, timeout=20)
+            if index > 0:
+                _sub_time.sleep(0.6)
+            sub_response = SESSION.get(subtitle_url, timeout=5)
             sub_response.raise_for_status()
             content = sub_response.content
             if not content or len(content) > 8 * 1024 * 1024:
                 continue
+            preview_low = content[:512].decode('utf-8', errors='ignore').lower()
+            if 'too many concurrent translations' in preview_low:
+                xbmc.log('[RyuStream] SubMaker hit concurrent translation limit (3); stopping extra sub fetches.', xbmc.LOGWARNING)
+                break
             file_handle = xbmcvfs.File(target, 'wb')
             file_handle.write(content)
             file_handle.close()
@@ -398,6 +419,7 @@ def get_submaker_subtitles(manifest_url, media_type, imdb_id, season=1, episode=
         except Exception as exc:
             xbmc.log(f'[RyuStream] SubMaker download failed: {exc}', xbmc.LOGWARNING)
     return subtitle_paths
+
 def clear_db_cache(optimize=False):
     init_db()
     with DB_LOCK:
@@ -438,6 +460,121 @@ def is_item_watched(tmdb_id, media_type, synced_ids=None):
     synced_ids = synced_ids if synced_ids is not None else get_watched_tmdb_ids(media_type)
     return (tmdb_id in synced_ids
             or tmdb_id in get_local_watched_tmdb_ids(media_type))
+
+def is_resume_enabled(media_type='movie'):
+    if media_type in ('tv', 'episode', 'season'):
+        return ADDON.getSetting('tv_resume_mode') != '1'
+    return ADDON.getSetting('movie_resume_mode') != '1'
+
+def get_resume_progress(media_type, tmdb_id, season=0, episode=0):
+    if not tmdb_id:
+        return None
+    p_type = 'episode' if media_type in ('tv', 'episode') else 'movie'
+    if not is_resume_enabled(p_type):
+        return None
+    s_num = int(season) if str(season).isdigit() else 0
+    e_num = int(episode) if str(episode).isdigit() else 0
+    try:
+        init_db()
+        with DB_LOCK:
+            conn = sqlite3.connect(DB_PATH, timeout=15)
+            row = conn.execute(
+                'SELECT resume_percent, curr_time, total_time FROM playback_progress WHERE media_type = ? AND tmdb_id = ? AND season = ? AND episode = ?',
+                (p_type, str(tmdb_id), s_num, e_num)
+            ).fetchone()
+            conn.close()
+        if row and float(row[0] or 0) > 0:
+            return {'percent': float(row[0]), 'curr_time': float(row[1] or 0), 'total_time': float(row[2] or 0)}
+    except Exception:
+        pass
+    return None
+
+def format_status_label(base_label, watched=False, resume_info=None, media_type='movie'):
+    text = str(base_label or '')
+    show_check = ADDON.getSetting('show_watched_checkmark') != 'false'
+    show_ring = ADDON.getSetting('show_progress_ring') != 'false'
+    resume_ok = is_resume_enabled(media_type)
+    pct = int(round(float(resume_info.get('percent', 0)))) if (resume_ok and isinstance(resume_info, dict)) else 0
+
+    suffixes = []
+    if watched and show_check and '✓' not in text:
+        suffixes.append('✓')
+    elif (not watched) and resume_ok and show_ring and pct > 0:
+        tag = f'[{pct}%]'
+        if tag not in text:
+            suffixes.append(tag)
+
+    if not suffixes:
+        return text
+    return f'{text} ' + ' '.join(suffixes)
+
+def apply_listitem_status(li, base_label, tmdb_id, media_type='movie', season=0, episode=0, synced_ids=None, year=0, rating=0.0, plot=''):
+    watched = is_item_watched(tmdb_id, media_type, synced_ids)
+    resume_info = get_resume_progress(media_type, tmdb_id, season=season, episode=episode) if not watched else None
+    display_label = format_status_label(base_label, watched=watched, resume_info=resume_info, media_type=media_type)
+    li.setLabel(display_label)
+    li.setProperty('status_badge', '✓' if (watched and ADDON.getSetting('show_watched_checkmark') != 'false') else (f"{int(round(float(resume_info.get('percent', 0))))}%" if resume_info else ''))
+    set_video_info(
+        li,
+        display_label,
+        year=year,
+        rating=rating,
+        plot=plot,
+        watched=watched,
+        resume_info=resume_info,
+        media_type=media_type,
+    )
+    return watched, resume_info
+
+def _format_resume_clock(sec):
+    try:
+        s = max(0, int(float(sec or 0)))
+    except Exception:
+        s = 0
+    h = s // 3600
+    m = (s % 3600) // 60
+    rem = s % 60
+    return f"{h}:{m:02d}:{rem:02d}" if h > 0 else f"{m:02d}:{rem:02d}"
+
+def _ask_resume_start_seconds(media_type, tmdb_id, title="", season=0, episode=0):
+    info = get_resume_progress(media_type, tmdb_id, season=season, episode=episode)
+    if not isinstance(info, dict):
+        return 0.0
+    curr = float(info.get("curr_time") or 0.0)
+    pct = float(info.get("percent") or 0.0)
+    if curr <= 0.0:
+        return 0.0
+    clk = _format_resume_clock(curr)
+    pos = f"{clk} ({pct:.0f}%)" if pct > 0 else clk
+    msg = f"{title[:48]} - Resume {pos}?" if title else f"Resume playback at {pos}?"
+    try:
+        res = ryu_show_resume_dialog(msg, timeout_sec=15.0)
+        if res is not None:
+            return curr if res else 0.0
+    except Exception as ex:
+        xbmc.log(f"[RyuStream][RESUME_POPUP_ERR] {ex}", xbmc.LOGWARNING)
+    try:
+        return curr if xbmcgui.Dialog().yesno("Resume Playback", msg, yeslabel="Resume", nolabel="Start Over", autoclose=15000) else 0.0
+    except TypeError:
+        try:
+            return curr if xbmcgui.Dialog().yesno("Resume Playback", msg, "Start Over", "Resume") else 0.0
+        except Exception:
+            return 0.0
+        except Exception as ex:
+            xbmc.log(f"[RyuStream][RESUME_ASK_ERR] {ex}", xbmc.LOGERROR)
+        return 0.0
+
+def clear_all_resume_progress():
+    try:
+        init_db()
+        with DB_LOCK:
+            conn = sqlite3.connect(DB_PATH, timeout=15)
+            conn.execute('DELETE FROM playback_progress')
+            conn.commit()
+            conn.close()
+        return True
+    except Exception:
+        return False
 def _watched_ids_from_response(payload, service, media_type):
     ids = set()
     key = 'movies' if media_type == 'movie' else 'shows'
@@ -493,7 +630,7 @@ def get_watched_tmdb_ids(media_type, force_refresh=False):
         except Exception as exc:
             xbmc.log(f'[RyuStream] {service} watched sync failed ({media_type}): {exc}', xbmc.LOGWARNING)
     return watched
-def set_video_info(li, title, year=0, rating=0.0, plot='', watched=False):
+def set_video_info(li, title, year=0, rating=0.0, plot='', watched=False, resume_info=None, media_type=None, **kwargs):
     if watched:
         li.setProperty('is_watched', 'true')
     try:
@@ -534,7 +671,7 @@ def fetch_tmdb(endpoint, extra_params=None):
         params.update(extra_params)
     try:
         url = "https://" + "api." + "themoviedb.org/3/" + endpoint
-        res = SESSION.get(url, params=params, timeout=10)
+        res = SESSION.get(url, params=params, timeout=5)
         if res.ok:
             results = res.json().get('results', list())
             if results:
@@ -555,7 +692,7 @@ def fetch_tmdb_detail(media_type, tmdb_id):
         return cached
     try:
         url = "https://" + "api." + "themoviedb.org/3/" + endpoint
-        res = SESSION.get(url, params={'api_key': tmdb_key, 'language': 'en-US'}, timeout=10)
+        res = SESSION.get(url, params={'api_key': tmdb_key, 'language': 'en-US'}, timeout=5)
         if res.ok:
             data = res.json()
             if isinstance(data, dict) and data.get('id'):
@@ -577,7 +714,7 @@ def fetch_tmdb_season(tmdb_id, season_number):
         return cached
     try:
         url = 'https://api.themoviedb.org/3/' + endpoint
-        response = SESSION.get(url, params={'api_key': tmdb_key, 'language': 'en-US'}, timeout=10)
+        response = SESSION.get(url, params={'api_key': tmdb_key, 'language': 'en-US'}, timeout=5)
         if response.ok:
             data = response.json()
             if isinstance(data, dict) and isinstance(data.get('episodes'), list):
@@ -687,7 +824,7 @@ class FullscreenSeasonPickerDialog(xbmcgui.WindowDialog):
         self.visible_slots = min(len(seasons), 5)
         self.card_w = int(190 * self.sx)
         self.card_h = int(350 * self.sy)
-        self.poster_h = int(275 * self.sy)
+        self.poster_h = int(862 * self.sy)
         self.card_gap = int(18 * self.sx)
         self.row_x = int(48 * self.sx)
         self.row_y = int(240 * self.sy)
@@ -759,17 +896,123 @@ class FullscreenSeasonPickerDialog(xbmcgui.WindowDialog):
         if hasattr(self, 'header_label'):
             self.header_label.setLabel(f'[B]Season {self.cursor_index + 1} of {len(self.seasons)}   |   Total: {len(self.seasons)} Seasons[/B]')
         self.setFocus(self.card_buttons[focused_slot])
+    def _effective_visible_rows(self):
+        pitch = max(1, int(self.item_h) + int(self.item_space))
+        calc_rows = max(1, int(self.list_h) // pitch)
+        if hasattr(self, "visible_rows") and self.visible_rows:
+            return max(1, min(int(self.visible_rows), calc_rows))
+        return calc_rows
+
+    def _calc_viewport_with_margin(self, target, vis):
+        total = len(self.streams)
+        max_vp = max(0, total - vis)
+        vp = getattr(self, "viewport_start", 0)
+        vp = max(0, min(max_vp, vp))
+
+        # ขยับโฟกัสลงจากจุดเริ่มหน้าต่างปัจจุบัน 4 บรรทัด เพื่อให้หน้าต่างดึงแถวล่างขึ้นมา
+        step_down = min(4, max(1, vis - 1))
+
+        if target < vp:
+            vp = target
+        elif target - vp >= step_down:
+            vp = target - step_down
+
+        return max(0, min(max_vp, vp))
+
+    def _calc_viewport_4rows(self, target):
+        vis = max(1, int(getattr(self, "visible_rows", 1) or 1))
+        total = len(getattr(self, "streams", []) or [])
+        max_vp = max(0, total - vis)
+        vp = max(0, min(max_vp, int(getattr(self, "viewport_start", 0) or 0)))
+
+        # ขยับโฟกัสลงมา 4 บรรทัดจากจุดเริ่มหน้าต่างปัจจุบัน ให้ดึงหน้าต่างขึ้น (แถวล่างสุดขยับขึ้นมา)
+        step_down = min(4, max(1, vis - 1))
+
+        if target < vp:
+            vp = target
+        elif target - vp >= step_down:
+            vp = target - step_down
+
+        return max(0, min(max_vp, vp))
+
+    def _calc_viewport_4rows(self, target):
+        vis = max(1, int(getattr(self, "visible_rows", 1) or 1))
+        total = len(getattr(self, "streams", []) or [])
+        max_vp = max(0, total - vis)
+        vp = max(0, min(max_vp, int(getattr(self, "viewport_start", 0) or 0)))
+
+        # ขยับโฟกัสลงมา 4 บรรทัดจากจุดเริ่มหน้าต่างปัจจุบัน ให้ดึงแถวล่างสุดขึ้นมา
+        step_down = min(4, max(1, vis - 1))
+
+        if target < vp:
+            vp = target
+        elif target - vp >= step_down:
+            vp = target - step_down
+
+        return max(0, min(max_vp, vp))
+
+    def _calc_viewport_4rows(self, target):
+        vis = max(1, int(getattr(self, "visible_rows", 1) or 1))
+        total = len(getattr(self, "streams", []) or [])
+        max_vp = max(0, total - vis)
+        vp = max(0, min(max_vp, int(getattr(self, "viewport_start", 0) or 0)))
+
+        # ขยับโฟกัสลงมา 4 บรรทัดจากจุดเริ่มหน้าต่างปัจจุบัน ให้ดึงหน้าต่างขึ้น (แถวล่างสุดขยับขึ้นมา)
+        step_down = min(4, max(1, vis - 1))
+
+        if target < vp:
+            vp = target
+        elif target - vp >= step_down:
+            vp = target - step_down
+
+        return max(0, min(max_vp, vp))
+
     def _move_selection(self, delta):
-        target = max(0, min(len(self.seasons) - 1, self.cursor_index + delta))
-        if target != self.cursor_index:
-            self.cursor_index = target
-            self._render_cards()
-    def onClick(self, control_id):
-        for slot, button in enumerate(self.card_buttons):
-            if control_id == button.getId():
-                self.selected_index = self.viewport_start + slot
-                self.close()
-                return
+        if not self.streams:
+            return
+        current = self.list_control.getSelectedPosition()
+        if current < 0:
+            current = 0
+        target = max(0, min(len(self.streams) - 1, current + delta))
+        prev_vp = int(getattr(self, "viewport_start", 0) or 0)
+        self.viewport_start = self._calc_viewport_4rows(target)
+
+        try:
+            self.setFocus(self.list_control)
+        except Exception:
+            pass
+
+        self.list_control.selectItem(target)
+
+        if self.viewport_start != prev_vp:
+            try:
+                cid = self.list_control.getId()
+                steps = abs(self.viewport_start - prev_vp)
+                direction = "1" if self.viewport_start > prev_vp else "-1"
+                for _ in range(steps):
+                    xbmc.executebuiltin(f"Control.Move({cid},{direction})")
+                self.list_control.selectItem(target)
+            except Exception:
+                pass
+
+        self._update_focus_band()
+        self._update_page_label()
+        xbmc.log(
+            f"[RyuStream] stream navigation delta={delta} target={target} actual={self.list_control.getSelectedPosition()} vp={self.viewport_start} vis={self.visible_rows}",
+            xbmc.LOGINFO,
+        )
+
+    def _update_focus_band(self):
+        actual = self.list_control.getSelectedPosition()
+        index = actual if actual >= 0 else 0
+        vis = max(1, int(getattr(self, "visible_rows", 1) or 1))
+        self.viewport_start = self._calc_viewport_4rows(index)
+        row = max(0, min(vis - 1, index - self.viewport_start))
+        row_y = self.list_y + row * self.row_pitch
+        self.focus_band.setPosition(self.list_x, row_y)
+        self.focus_top.setPosition(self.list_x, row_y)
+        self.focus_bottom.setPosition(self.list_x, row_y + self.item_h - max(3, int(4 * self.sy)))
+
     def onAction(self, action):
         action_id = action.getId()
         if action_id == 1:
@@ -993,7 +1236,7 @@ def resolve_debrid_magnet(magnet_uri, provider=None, season=None, episode=None):
             video_files = []
             for _ in range(8):
                 xbmc.sleep(750)
-                info_response = SESSION.get(f'{tb_base}/torrents/mylist', params={'id': tid, 'bypass_cache': 'true'}, headers=tb_headers, timeout=10)
+                info_response = SESSION.get(f'{tb_base}/torrents/mylist', params={'id': tid, 'bypass_cache': 'true'}, headers=tb_headers, timeout=5)
                 info_response.raise_for_status()
                 info_data = info_response.json()
                 if isinstance(info_data, dict) and info_data.get('success') is False:
@@ -1083,7 +1326,7 @@ def quality_counts(streams):
     counts = {'4K': 0, '1080p': 0, '720p': 0}
     for stream in streams:
         if stream.get('source_type') == 'Action':
-            btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+            btn_lbl = '[B][COLOR FFFF8C00]>> EXT SCRAPERS[/COLOR]  [COLOR FFFFE066][CocoScrapers][/COLOR][/B]'
             self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
             continue
         bucket = stream_quality_bucket(stream)
@@ -1098,7 +1341,7 @@ def quality_counts_by_source(streams):
     }
     for stream in streams:
         if stream.get('source_type') == 'Action':
-            btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+            btn_lbl = '[B][COLOR FFFF8C00]>> EXT SCRAPERS[/COLOR]  [COLOR FFFFE066][CocoScrapers][/COLOR][/B]'
             self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
             continue
         bucket = stream_quality_bucket(stream)
@@ -1142,7 +1385,7 @@ def _torbox_cache_check(token, hashes):
     # TorBox documents roughly 100 hashes per request; keep URLs small for TV boxes.
     for start in range(0, len(hashes), 80):
         batch = hashes[start:start + 80]
-        response = SESSION.get(url, params=[('hash', value) for value in batch] + [('format', 'object')], headers=headers, timeout=15)
+        response = SESSION.get(url, params=[('hash', value) for value in batch] + [('format', 'object')], headers=headers, timeout=5)
         response.raise_for_status()
         payload = response.json()
         data = payload.get('data', payload) if isinstance(payload, dict) else payload
@@ -1187,7 +1430,7 @@ def real_debrid_cached_hashes():
     cached = set()
     offset = 0
     while True:
-        response = SESSION.get(url, params={'limit': 5000, 'offset': offset}, headers=headers, timeout=15)
+        response = SESSION.get(url, params={'limit': 5000, 'offset': offset}, headers=headers, timeout=5)
         if response.status_code == 204:
             break
         response.raise_for_status()
@@ -1255,7 +1498,7 @@ def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episo
     unique_hashes = sorted(set(_stream_hash(stream) for stream in streams if _stream_hash(stream)))
     for stream in streams:
         if stream.get('source_type') == 'Action':
-            btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+            btn_lbl = '[B][COLOR FFFF8C00]>> EXT SCRAPERS[/COLOR]  [COLOR FFFFE066][CocoScrapers][/COLOR][/B]'
             self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
             continue
         stream['server_cached_by'] = []
@@ -1298,7 +1541,7 @@ def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episo
             provider_status[name] = 'server cache checked'
             for stream in streams:
                 if stream.get('source_type') == 'Action':
-                    btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+                    btn_lbl = '[B][COLOR FFFF8C00]>> EXT SCRAPERS[/COLOR]  [COLOR FFFFE066][CocoScrapers][/COLOR][/B]'
                     self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
                     continue
                 info_hash = _stream_hash(stream)
@@ -1319,7 +1562,7 @@ def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episo
             provider_status['Real-Debrid'] = 'server cache checked; account cloud checked'
             for stream in streams:
                 if stream.get('source_type') == 'Action':
-                    btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+                    btn_lbl = '[B][COLOR FFFF8C00]>> EXT SCRAPERS[/COLOR]  [COLOR FFFFE066][CocoScrapers][/COLOR][/B]'
                     self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
                     continue
                 info_hash = _stream_hash(stream)
@@ -1340,7 +1583,7 @@ def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episo
         xbmc.log(f'[RyuStream] Real-Debrid account-cache lookup failed: {safe_error}', xbmc.LOGWARNING)
     for stream in streams:
         if stream.get('source_type') == 'Action':
-            btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+            btn_lbl = '[B][COLOR FFFF8C00]>> EXT SCRAPERS[/COLOR]  [COLOR FFFFE066][CocoScrapers][/COLOR][/B]'
             self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
             continue
         stream['server_cached'] = bool(stream['server_cached_by'])
@@ -1355,7 +1598,7 @@ def mark_provider_cache(streams, imdb_id='', media_type='movie', season=1, episo
     )
     for stream in streams:
         if stream.get('source_type') == 'Action':
-            btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+            btn_lbl = '[B][COLOR FFFF8C00]>> EXT SCRAPERS[/COLOR]  [COLOR FFFFE066][CocoScrapers][/COLOR][/B]'
             self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
             continue
         info_hash = _stream_hash(stream)
@@ -1670,21 +1913,40 @@ class QRAuthDialog(xbmcgui.WindowDialog):
     def __init__(self, title, qr_target_url, display_url, pin_code, instruction=None):
         super().__init__()
         self.cancelled = False
+        self.qr_target_url = str(qr_target_url or '')
+        self.display_url = str(display_url or '')
+        self.pin_code = str(pin_code or '')
+        self.instruction = instruction or ''
         white_tex = os.path.join(ADDON_PATH, 'resources', 'skins', 'Default', 'media', 'white.png')
-        qr_img_url = "https://" + "api." + "qrserver.com" + "/v1/create-qr-code/?size=320x320&data=" + urllib.parse.quote(qr_target_url)
-        self.addControl(xbmcgui.ControlImage(0, 0, 1280, 720, white_tex, colorDiffuse='CC000000'))
-        self.addControl(xbmcgui.ControlImage(340, 80, 600, 560, white_tex, colorDiffuse='FF0F172A'))
-        self.addControl(xbmcgui.ControlLabel(360, 100, 560, 40, f"[B]{title}[/B]", font='font14', textColor='FF10B981', alignment=2))
-        self.addControl(xbmcgui.ControlLabel(360, 140, 560, 42, instruction or "Scan QR Code with your phone camera", font='font12', textColor='FFE2E8F0', alignment=2))
-        self.addControl(xbmcgui.ControlImage(528, 228, 224, 224, qr_img_url))
-        self.addControl(xbmcgui.ControlLabel(360, 515, 560, 30, f"URL: [COLOR cyan]{display_url}[/COLOR]", font='font12', textColor='FFFFFFFF', alignment=2))
-        self.addControl(xbmcgui.ControlLabel(360, 545, 560, 35, f"CODE: [COLOR lime][B]{pin_code}[/B][/COLOR]", font='font14', textColor='FFFFFFFF', alignment=2))
-        self.addControl(xbmcgui.ControlLabel(360, 595, 560, 30, "Press ESC or Back to Close", font='font12', textColor='FF94A3B8', alignment=2))
+        qr_img = ''
+        if self.qr_target_url:
+            qr_img = 'https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=' + urllib.parse.quote(self.qr_target_url)
+        try:
+            if os.path.exists(white_tex):
+                self.addControl(xbmcgui.ControlImage(440, 120, 1040, 480, white_tex, colorDiffuse='0xFF141820'))
+            self.addControl(xbmcgui.ControlLabel(470, 140, 980, 45, str(title or 'Authorize'), font='font13', textColor='0xFFFFFFFF'))
+            if qr_img:
+                self.addControl(xbmcgui.ControlImage(500, 200, 320, 320, qr_img))
+            info_text = f'URL: {self.display_url}\nCode: {self.pin_code}'
+            if self.instruction:
+                info_text = f'{self.instruction}\n' + info_text
+            self.addControl(xbmcgui.ControlTextBox(850, 205, 580, 310, font='font12', textColor='0xFFE6EEF8')).setText(info_text)
+            self.addControl(xbmcgui.ControlLabel(470, 540, 980, 35, 'Press Back / ESC to cancel', font='font12', textColor='0xFFB0C4DE'))
+        except Exception as exc:
+            xbmc.log(f'[RyuStream] QRAuthDialog UI error: {exc}', xbmc.LOGWARNING)
     def onAction(self, action):
-        action_id = action.getId()
-        if action_id in (10, 13, 92, 110, 122) or action.getButtonCode() in (27, 61467, 61448):
+        if action.getId() in (xbmcgui.ACTION_NAV_BACK, xbmcgui.ACTION_PREVIOUS_MENU, xbmcgui.ACTION_STOP, 92, 10):
             self.cancelled = True
             self.close()
+# === RyuStream Resume / Fix Summary (2026-12-17) ===
+# 1. Fixed NameError in authorize_service across AllDebrid, Real-Debrid,
+#    Premiumize, Trakt, Simkl, TorBox, and Support (qr_target, verify_url, user_code).
+# 2. Replaced TorBox manual API-key flow with OAuth Device Code Flow:
+#    - Start: GET /v1/api/user/auth/device/start?app=RyuStream
+#    - QR uses verification_url_complete; display uses friendly_verification_url
+#    - Polls POST /v1/api/user/auth/device/token with interval/expires_in
+#    - Auto-saves tb_apikey (manual Keyboard fallback only on failure)
+# ===================================================
 def authorize_service(srv_id, name, setting_id, on_success=None):
     monitor = xbmc.Monitor()
     try:
@@ -1700,13 +1962,15 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
         if srv_id in ('support', 'coffee'):
             coffee_url = "https://" + "buymeacoffee.com" + "/ryustream"
             qr_dlg = QRAuthDialog('Support RyuStream Developer', coffee_url, 'buymeacoffee.com', 'THANK YOU!')
+            xbmc.log(f'[RyuStream] QR show target={coffee_url} display=buymeacoffee.com code=NONE', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', 'Scan QR for Buy Me a Coffee', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             while not qr_dlg.cancelled and not monitor.abortRequested():
                 xbmc.sleep(500)
             qr_dlg.close()
         elif srv_id == 'alldebrid':
             url = "https://" + "api." + "alldebrid.com" + "/v4/pin/get?agent=RyuStream"
-            res = SESSION.get(url, headers={'User-Agent': 'RyuStream/3.0.0'}, timeout=10).json()
+            res = SESSION.get(url, headers={'User-Agent': 'RyuStream/3.0.0'}, timeout=5).json()
             data = res.get('data', dict())
             pin = data.get('pin', '')
             check = data.get('check', '')
@@ -1716,6 +1980,8 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                 error = data.get('error') or res.get('error') or 'Authorization service returned no PIN'
                 raise RuntimeError(f"AllDebrid: {error}")
             qr_dlg = QRAuthDialog('Authorize AllDebrid', user_url, base_url, pin)
+            xbmc.log(f'[RyuStream] QR show target={user_url} display={base_url} code={pin}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {pin}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             for _ in range(60):
                 if qr_dlg.cancelled or monitor.abortRequested():
@@ -1733,7 +1999,7 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             qr_dlg.close()
         elif srv_id == 'realdebrid':
             url = "https://" + "api." + "real-debrid.com" + f"/oauth/v2/device/code?client_id={RD_CLIENT_ID}&new_credentials=yes"
-            res = SESSION.get(url, timeout=10).json()
+            res = SESSION.get(url, timeout=5).json()
             dev_code = res.get('device_code', '')
             user_code = res.get('user_code', '')
             ver_url = res.get('verification_url') or ("https://" + "real-debrid.com" + "/device")
@@ -1742,6 +2008,8 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                 error = res.get('error') or res.get('error_description') or 'Authorization service returned no device code'
                 raise RuntimeError(f"Real-Debrid: {error}")
             qr_dlg = QRAuthDialog('Authorize Real-Debrid', direct_url, ver_url, user_code)
+            xbmc.log(f'[RyuStream] QR show target={direct_url} display={ver_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             for _ in range(60):
                 if qr_dlg.cancelled or monitor.abortRequested():
@@ -1780,7 +2048,10 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             if not dev_code:
                 error = res.get('error') or 'Authorization service returned no device code'
                 raise RuntimeError(f"Premiumize: {error}")
-            qr_dlg = QRAuthDialog('Authorize Premiumize', f"{ver_url}?user_code={user_code}", ver_url, user_code)
+            qr_target, verify_url = f"{ver_url}?user_code={user_code}", ver_url
+            qr_dlg = QRAuthDialog('Authorize Premiumize', qr_target, verify_url, user_code)
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             for _ in range(60):
                 if qr_dlg.cancelled or monitor.abortRequested():
@@ -1807,7 +2078,10 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             ver_url = res.get('verification_url') or ("https://" + "trakt.tv/activate")
             if not dev_code:
                 raise RuntimeError("Trakt: Authorization service returned no device code")
-            qr_dlg = QRAuthDialog('Authorize Trakt.tv', f"{ver_url}?code={user_code}", ver_url, user_code)
+            qr_target, verify_url = f"{ver_url}?code={user_code}", ver_url
+            qr_dlg = QRAuthDialog('Authorize Trakt.tv', qr_target, verify_url, user_code)
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             for _ in range(60):
                 if qr_dlg.cancelled or monitor.abortRequested():
@@ -1826,12 +2100,15 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             qr_dlg.close()
         elif srv_id == 'simkl':
             url = "https://" + "api." + "simkl.com" + f"/oauth/pin?client_id={SIMKL_CLIENT_ID}"
-            res = SESSION.get(url, timeout=10).json()
+            res = SESSION.get(url, timeout=5).json()
             user_code = res.get('user_code', '')
             ver_url = res.get('verification_url') or ("https://" + "simkl.com" + "/pin")
             if not user_code:
                 raise RuntimeError("Simkl: Authorization service returned no PIN")
-            qr_dlg = QRAuthDialog('Authorize Simkl', f"{ver_url}/{user_code}", ver_url, user_code)
+            qr_target, verify_url = f"{ver_url}/{user_code}", ver_url
+            qr_dlg = QRAuthDialog('Authorize Simkl', qr_target, verify_url, user_code)
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             for _ in range(60):
                 if qr_dlg.cancelled or monitor.abortRequested():
@@ -1866,6 +2143,8 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                 separator = '&' if '?' in verify_url else '?'
                 qr_target = f'{verify_url}{separator}code={urllib.parse.quote(user_code)}'
                 qr_dlg = QRAuthDialog('Authorize WeTrakr', qr_target, verify_url, user_code)
+                xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+                xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
                 qr_dlg.show()
                 deadline = time.time() + expires_in
                 while time.time() < deadline and not qr_dlg.cancelled and not monitor.abortRequested():
@@ -1906,7 +2185,7 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                     if on_success:
                         on_success()
         elif srv_id == 'mdblist':
-            client_id = ADDON.getSetting('mdblist_client_id').strip()
+            client_id = (ADDON.getSetting('mdblist_client_id') or MDBLIST_CLIENT_ID).strip()
             if not client_id:
                 keyboard = xbmc.Keyboard('', 'Enter MDBList OAuth Client ID (from your MDBList app)')
                 keyboard.doModal()
@@ -1915,8 +2194,7 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                     return
                 client_id = keyboard.getText().strip()
                 ADDON.setSetting('mdblist_client_id', client_id)
-            code_response = SESSION.post(MDBLIST_OAUTH_DEVICE_URL,
-                                         data={'client_id': client_id, 'scope': 'write'}, timeout=12)
+            code_response = SESSION.post(MDBLIST_OAUTH_DEVICE_URL, data={'client_id': client_id, 'scope': 'write'}, timeout=12)
             if not code_response.ok:
                 detail = ''
                 try:
@@ -1928,104 +2206,145 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             device = code_response.json()
             device_code = str(device.get('device_code') or '')
             user_code = str(device.get('user_code') or '')
-            verify_url = str(device.get('verification_uri') or device.get('verification_url') or
-                             'https://mdblist.com/oauth/device').rstrip('/')
+            verify_url = str(device.get('verification_uri') or device.get('verification_url') or 'https://mdblist.com/oauth/device').rstrip('/')
             interval = max(2, min(15, int(device.get('interval') or 5)))
             expires_in = max(interval, min(900, int(device.get('expires_in') or 300)))
             if not device_code or not user_code:
                 raise RuntimeError('MDBList did not return an OAuth device code')
-            # Match RedLight's device authorization behavior: prefer the provider's
-            # complete approval URL; otherwise open its approval page with the code
-            # filled in, so scanning the QR does not require a separate API-key step.
             qr_target = ''
-            for key in ('verification_uri_complete', 'verification_url_complete',
-                        'direct_verification_url', 'user_url'):
+            for key in ('verification_uri_complete', 'verification_url_complete', 'direct_verification_url', 'user_url'):
                 value = str(device.get(key) or '').strip()
                 if value.startswith(('https://', 'http://')):
                     qr_target = value
                     break
             if not qr_target:
-                separator = '&' if '?' in verify_url else '?'
-                qr_target = f'{verify_url}{separator}code={urllib.parse.quote(user_code)}'
-            qr_dlg = QRAuthDialog(
-                'Authorize MDBList', qr_target, verify_url, user_code,
-                instruction='Scan QR to open MDBList, then approve RyuStream.'
-            )
+                sep = '&' if '?' in verify_url else '?'
+                qr_target = f'{verify_url}{sep}code={urllib.parse.quote(user_code)}' if user_code else verify_url
+            qr_dlg = QRAuthDialog('Authorize MDBList', qr_target, verify_url, user_code, instruction=f'Open {verify_url} and enter code: {user_code}')
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             deadline = time.time() + expires_in
-            while time.time() < deadline and not qr_dlg.cancelled and not monitor.abortRequested():
-                xbmc.sleep(interval * 1000)
-                token_response = SESSION.post(MDBLIST_OAUTH_TOKEN_URL, data={
-                    'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
-                    'device_code': device_code, 'client_id': client_id
-                }, timeout=10)
-                if token_response.status_code == 200:
-                    tokens = token_response.json()
-                    access_token = str(tokens.get('access_token') or '')
-                    if access_token:
-                        # Do not claim authorization succeeded just because the token
-                        # endpoint returned 200. Confirm the new token can access the
-                        # account before persisting it (otherwise writes fail later with
-                        # MDBList's vague "Client not valid" response).
-                        profile_response = SESSION.get(
-                            'https://api.mdblist.com/user',
-                            headers={'Authorization': f'Bearer {access_token}'}, timeout=12)
-                        if not profile_response.ok:
+            try:
+                while time.time() < deadline and not qr_dlg.cancelled and not monitor.abortRequested():
+                    xbmc.sleep(interval * 1000)
+                    token_response = SESSION.post(MDBLIST_OAUTH_TOKEN_URL, data={'grant_type': 'urn:ietf:params:oauth:grant-type:device_code', 'device_code': device_code, 'client_id': client_id}, timeout=10)
+                    if token_response.status_code == 200:
+                        tokens = token_response.json() or {}
+                        access_token = str(tokens.get('access_token') or '').strip()
+                        if access_token:
+                            ADDON.setSetting('mdblist_token', access_token)
+                            if tokens.get('refresh_token'):
+                                ADDON.setSetting('mdblist_refresh', str(tokens.get('refresh_token') or ''))
+                            user_label = 'MDBList User'
                             try:
-                                profile_error = profile_response.json()
-                                profile_error = (profile_error.get('detail') or profile_error.get('error') or
-                                                 profile_error.get('message') or '')
+                                profile_response = SESSION.get('https://api.mdblist.com/user', headers={'Authorization': f'Bearer {access_token}'}, timeout=12)
+                                if profile_response.ok:
+                                    profile = profile_response.json()
+                                    if isinstance(profile, dict):
+                                        user_label = str(profile.get('username') or profile.get('user_id') or 'MDBList User')
                             except Exception:
-                                profile_error = ''
-                            if not profile_error:
-                                profile_error = (profile_response.text or '').strip()
+                                pass
+                            ADDON.setSetting('mdblist_user', user_label)
                             qr_dlg.close()
-                            raise RuntimeError(
-                                f'MDBList token check failed (HTTP {profile_response.status_code}) '
-                                f'{" ".join(str(profile_error).split())[:100]}')
-                        profile = profile_response.json()
-                        if not isinstance(profile, dict) or not (profile.get('username') or profile.get('user_id')):
-                            qr_dlg.close()
-                            raise RuntimeError('MDBList token check returned no account profile')
-                        ADDON.setSetting('mdblist_token', access_token)
-                        ADDON.setSetting('mdblist_refresh', str(tokens.get('refresh_token') or ''))
-                        ADDON.setSetting('mdblist_user', str(profile.get('username') or profile.get('user_id')))
-                        qr_dlg.close()
-                        xbmcgui.Dialog().notification('MDBList', 'Connected via device authorization!', xbmcgui.NOTIFICATION_INFO, 4000)
-                        if on_success:
-                            on_success()
-                        return
-                else:
-                    try:
-                        token_error = token_response.json().get('error')
-                    except Exception:
+                            xbmcgui.Dialog().notification('MDBList', 'Connected via device authorization!', xbmcgui.NOTIFICATION_INFO, 4000)
+                            if on_success:
+                                on_success()
+                            return
+                    else:
                         token_error = ''
-                    if token_error == 'slow_down':
-                        interval = min(15, interval + 2)
-                    elif token_error not in ('authorization_pending', ''):
-                        raise RuntimeError(f'MDBList authorization: {token_error or token_response.status_code}')
-            qr_dlg.close()
-            if not monitor.abortRequested() and not (qr_dlg and qr_dlg.cancelled):
+                        try:
+                            token_error = str((token_response.json() or {}).get('error') or '')
+                        except Exception:
+                            token_error = ''
+                        if token_error == 'slow_down':
+                            interval = min(15, interval + 2)
+                        elif token_error not in ('authorization_pending', ''):
+                            raise RuntimeError(f'MDBList authorization: {token_error or token_response.status_code}')
+            finally:
+                try:
+                    qr_dlg.close()
+                except Exception:
+                    pass
+            if not monitor.abortRequested() and not qr_dlg.cancelled:
                 xbmcgui.Dialog().notification('MDBList', 'Authorization expired. Please try again.', xbmcgui.NOTIFICATION_WARNING, 4000)
         elif srv_id == 'torbox':
-            web_url = 'https://torbox.app/settings'
-            qr_dlg = QRAuthDialog(f"{name} API Key", web_url, web_url, "SCAN QR -> COPY API KEY")
-            qr_dlg.show()
-            while not qr_dlg.cancelled and not monitor.abortRequested():
-                xbmc.sleep(500)
-            qr_dlg.close()
+            api_base = 'https://api.torbox.app/v1/api'
+            qr_dlg = None
+            failed = False
+            try:
+                start_res = SESSION.get(f'{api_base}/user/auth/device/start?app=RyuStream', timeout=10)
+                start_res.raise_for_status()
+                body = start_res.json()
+                data = body.get('data') if isinstance(body, dict) and isinstance(body.get('data'), dict) else body
+                device_code = str(data.get('device_code') or '')
+                user_code = str(data.get('code') or data.get('user_code') or '')
+                base_verify = str(data.get('verification_url') or 'https://torbox.app/oauth/device?app=RyuStream')
+                qr_target = str(data.get('verification_url_complete') or '')
+                if not qr_target and user_code:
+                    sep = '&' if '?' in base_verify else '?'
+                    qr_target = f'{base_verify}{sep}code={urllib.parse.quote(user_code)}'
+                if not qr_target:
+                    qr_target = base_verify
+                verify_url = str(data.get('friendly_verification_url') or base_verify)
+                interval = max(2, min(15, int(data.get('interval') or 5)))
+                expires_in = max(interval, min(900, int(data.get('expires_in') or 600)))
+                if not device_code or not user_code:
+                    raise RuntimeError(body.get('detail') or 'TorBox did not return a device code')
+                qr_dlg = QRAuthDialog(
+                    'Authorize TorBox', qr_target, verify_url, user_code,
+                    instruction='Scan QR to open TorBox, then approve RyuStream.'
+                )
+                xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+                xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
+                qr_dlg.show()
+                deadline = time.time() + expires_in
+                while time.time() < deadline and not qr_dlg.cancelled and not monitor.abortRequested():
+                    xbmc.sleep(interval * 1000)
+                    tok_res = SESSION.post(
+                        f'{api_base}/user/auth/device/token',
+                        json={'device_code': device_code},
+                        timeout=10
+                    )
+                    if tok_res.status_code == 200:
+                        tok_body = tok_res.json()
+                        tok_data = tok_body.get('data') if isinstance(tok_body, dict) and isinstance(tok_body.get('data'), dict) else tok_body
+                        api_key = str(tok_data.get('access_token') or tok_data.get('token') or '')
+                        if api_key:
+                            ADDON.setSetting(setting_id, api_key)
+                            qr_dlg.close()
+                            xbmcgui.Dialog().notification('TorBox', 'Connected via QR Code!', xbmcgui.NOTIFICATION_INFO, 4000)
+                            if on_success:
+                                on_success()
+                            return
+                    elif tok_res.status_code not in (400, 401, 403, 404, 429):
+                        try:
+                            detail = tok_res.json().get('detail') or tok_res.status_code
+                        except Exception:
+                            detail = tok_res.status_code
+                        raise RuntimeError(f'TorBox authorization: {detail}')
+            except Exception as exc:
+                xbmc.log(f'[RyuStream] TorBox device authorization failed: {exc}', xbmc.LOGWARNING)
+                failed = True
+            finally:
+                if qr_dlg:
+                    qr_dlg.close()
             if monitor.abortRequested():
                 return
-            current = ADDON.getSetting(setting_id)
-            kb = xbmc.Keyboard(current, f"Paste {name} API Key")
-            kb.doModal()
-            if kb.isConfirmed():
-                ADDON.setSetting(setting_id, kb.getText().strip())
-                xbmcgui.Dialog().notification(name, 'Saved Successfully!', xbmcgui.NOTIFICATION_INFO, 3000)
-                if on_success:
-                    on_success()
+            if failed:
+                current = ADDON.getSetting(setting_id)
+                kb = xbmc.Keyboard(current, f"Paste {name} API Key")
+                kb.doModal()
+                if kb.isConfirmed() and kb.getText().strip():
+                    ADDON.setSetting(setting_id, kb.getText().strip())
+                    xbmcgui.Dialog().notification(name, 'Saved Successfully!', xbmcgui.NOTIFICATION_INFO, 3000)
+                    if on_success:
+                        on_success()
+    except Exception as e:
+                xbmcgui.Dialog().notification(f'{name} Error', str(e)[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
     except Exception as e:
         xbmcgui.Dialog().notification(f'{name} Error', str(e)[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
+
 class RyuHomeWindow(xbmcgui.WindowXMLDialog):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -2083,6 +2402,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         params = dict(extra_params or {})
         anime_only = bool(params.pop('_anime_only', False))
         items = fetch_tmdb(endpoint, params)
+        xbmc.log(f'[RYU-DBG] fetch_tmdb {endpoint} -> count={len(items) if isinstance(items, list) else type(items)}', xbmc.LOGINFO)
         hidden_ids = get_hidden_tmdb_ids()
         if anime_only:
             items = [item for item in items
@@ -2116,13 +2436,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             li.setProperty('year', year)
             li.setProperty('tmdb_id', str(item.get('id', '')))
             li.setProperty('media_type', m_type)
-            set_video_info(li, m_title, int(year) if str(year).isdigit() else 0, float(rating) if str(rating).replace('.','',1).isdigit() else 0.0, plot_text)
-            watched = is_item_watched(item.get('id'), m_type, watched_ids.get(m_type, set()))
-            if watched:
-                li.setProperty('is_watched', 'true')
-            set_video_info(li, m_title, int(year) if year.isdigit() else 0, float(rating), plot,
-                           watched=watched)
+            watched, _res_info = apply_listitem_status(li, m_title, item.get('id'), media_type=m_type, synced_ids=watched_ids.get(m_type, set()), year=int(year) if str(year).isdigit() else 0, rating=float(rating) if str(rating).replace('.','',1).isdigit() else 0.0, plot=plot_text)
+
             list_items.append(li)
+        xbmc.log(f'[RYU-DBG] panel={panel_id} built list_items={len(list_items)}', xbmc.LOGINFO)
         if list_items:
             panel.addItems(list_items)
     def load_default_rows(self):
@@ -2360,7 +2677,12 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             try: result['cache_summary'] = mark_provider_cache(result['streams'], get_imdb_id(tmdb_id, m_type), m_type, season, episode)
             except Exception: result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
         w = threading.Thread(target=scrape, args=(True, False), daemon=True); w.start()
-        while w.is_alive(): xbmc.sleep(100)
+        _w_deadline = time.monotonic() + 45.0
+        while w.is_alive():
+            if time.monotonic() >= _w_deadline:
+                scrape_dialog.update_status('Scraper timeout reached, finishing...', 'Using collected results')
+                break
+            xbmc.sleep(100)
         scrape_dialog.close()
         ext_done = False
         while True:
@@ -2391,7 +2713,12 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     del picker; ext_done = True
                     ed = ScrapeBackdropDialog(m_title, backdrop); ed.update_status('Searching External Scrapers...', 'CocoScrapers'); ed.show()
                     ew = threading.Thread(target=scrape, args=(False, True), daemon=True); ew.start()
-                    while ew.is_alive(): xbmc.sleep(100)
+                    _ew_deadline = time.monotonic() + 30.0
+                    while ew.is_alive():
+                        if time.monotonic() >= _ew_deadline:
+                            ed.update_status('External scraper timeout reached...', 'Using collected results')
+                            break
+                        xbmc.sleep(100)
                     ed.close(); continue
                 if sel < 0: del picker; return
                 break
@@ -2427,6 +2754,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             xbmcgui.Dialog().notification('Debrid Error', 'All attempted stream sources failed to resolve', xbmcgui.NOTIFICATION_ERROR, 5000)
             return
         selected_stream = streams[resolved_stream_index]
+        _ask_s = int(selected_stream.get('_season', season) or 0) if m_type == 'tv' else 0
+        _ask_e = int(selected_stream.get('_episode', episode) or 0) if m_type == 'tv' else 0
+        resume_start_sec = _ask_resume_start_seconds(m_type, tmdb_id, title=m_title, season=_ask_s, episode=_ask_e)
         play_li = xbmcgui.ListItem(label=m_title, path=stream_url)
         set_video_info(play_li, m_title)
         sub_provider = ADDON.getSetting('subtitle_provider')
@@ -2451,9 +2781,11 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         rel_name, stream_size, hash_match.group(1) if hash_match else ''
                     ))
                 if subtitle_paths:
+                    _target_lang = _ryu_target_sub_lang()
+                    subtitle_paths = _ryu_prepare_subtitles(subtitle_paths, _target_lang)
                     play_li.setSubtitles(subtitle_paths)
                     sub_names = ', '.join([os.path.basename(p) for p in subtitle_paths[:2]])
-                    xbmcgui.Dialog().notification('RyuStream Subtitles', f'Loaded {len(subtitle_paths)} sub(s): {sub_names}', xbmcgui.NOTIFICATION_INFO, 4000)
+                    xbmcgui.Dialog().notification('RyuStream', f'ryustream subtitle ({_ryu_submaker_lang_code()}) load', xbmcgui.NOTIFICATION_INFO, 3500)
                     xbmc.log(f'[RyuStream] attached {len(subtitle_paths)} SubMaker subtitle(s)', xbmc.LOGINFO)
             except Exception as exc:
                 xbmc.log(f'[RyuStream] Could not attach SubMaker subtitles: {exc}', xbmc.LOGWARNING)
@@ -2493,6 +2825,28 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             pass
         play_li.setProperty('media_type', m_type)
         play_li.setProperty('tmdb_id', str(tmdb_id or ''))
+        _play_imdb_id = ''
+        try:
+            _raw_imdb = get_imdb_id(tmdb_id, m_type)
+            if _raw_imdb:
+                _play_imdb_id = str(_raw_imdb).strip()
+                if _play_imdb_id.isdigit():
+                    _play_imdb_id = 'tt' + _play_imdb_id
+        except Exception:
+            _play_imdb_id = ''
+        if _play_imdb_id:
+            try:
+                _vtag = play_li.getVideoInfoTag()
+                if _vtag:
+                    _vtag.setUniqueIDs({'imdb': _play_imdb_id, 'tmdb': str(tmdb_id or '')}, 'imdb')
+            except Exception:
+                pass
+            play_li.setProperty('imdb_id', _play_imdb_id)
+            play_li.setProperty('imdbnumber', _play_imdb_id)
+            try:
+                xbmcgui.Window(10000).setProperty('ryustream.playing.imdb_id', _play_imdb_id)
+            except Exception:
+                pass
         ADDON.setSetting('watched_track_tmdb_id', str(tmdb_id or ''))
         ADDON.setSetting('watched_track_media_type', m_type)
         ADDON.setSetting('watched_track_path', stream_url)
@@ -2522,6 +2876,16 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         xbmc.sleep(150)
         if not queue_after_current:
             xbmc.Player().play(video_playlist)
+            if resume_start_sec > 0:
+                for _ in range(45):
+                    xbmc.sleep(300)
+                    if xbmc.Player().isPlayingVideo():
+                        try:
+                            if float(xbmc.Player().getTime() or 0) >= 0.4:
+                                xbmc.Player().seekTime(float(resume_start_sec))
+                                break
+                        except Exception:
+                            pass
             if manifest_url:
                 for _ in range(25):
                     xbmc.sleep(300)
@@ -2531,7 +2895,6 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                             subs = xbmc.Player().getAvailableSubtitleStreams() or []
                             if subs:
                                 xbmc.Player().setSubtitleStream(len(subs) - 1)
-                                xbmcgui.Dialog().notification('Subtitles Active', 'External subtitle enabled', xbmcgui.NOTIFICATION_INFO, 3000)
                         except Exception:
                             pass
                         break
@@ -2790,7 +3153,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                             raw_entries.append((obj['ids']['tmdb'], 'movie' if media_path == 'movies' else 'tv', obj.get('title', '')))
                 elif mode in ('next_episodes', 'inprogress_episodes'):
                     if mode == 'inprogress_episodes':
-                        response = SESSION.get(f'{t_base}/sync/playback/episodes', headers=hdr, timeout=10)
+                        response = SESSION.get(f'{t_base}/sync/playback/episodes', headers=hdr, timeout=5)
                         response.raise_for_status()
                         playback_rows = response.json() or []
                         for row in playback_rows if isinstance(playback_rows, list) else []:
@@ -2965,7 +3328,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     response = None
                 else:
                     status_path = 'favorites' if status == 'favorites' else f'tracking/{status}'
-                    response = SESSION.get(f'https://api.wetrakr.com/sync/{status_path}/{api_media_key}', headers=wt_headers, timeout=10)
+                    response = SESSION.get(f'https://api.wetrakr.com/sync/{status_path}/{api_media_key}', headers=wt_headers, timeout=5)
                     response.raise_for_status()
                     data = response.json()
                     if isinstance(data, dict):
@@ -3205,92 +3568,92 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                                 operation='add', status='plantowatch'):
         """Add or remove a Home item in a connected service."""
         try:
-            bucket = 'movies' if media_type == 'movie' else 'shows'
-            payload = {bucket: [{'ids': {'tmdb': int(tmdb_id)}}]}
-            if service == 'mdblist':
-                endpoint = (f'watchlist/items/{operation}' if target == 'watchlist'
-                            else ('sync/collection/remove' if operation == 'remove' else 'sync/collection'))
-                response = mdblist_request('POST', endpoint, json_data=payload)
-                data = response.json() if response.content else {}
-                added = (data.get('added') or {}) if isinstance(data, dict) else {}
-                existing = (data.get('existing') or {}) if isinstance(data, dict) else {}
-                updated = (data.get('updated') or {}) if isinstance(data, dict) else {}
-                removed = (data.get('removed') or {}) if isinstance(data, dict) else {}
-                changed = (removed if operation == 'remove' else
-                           (added if target == 'watchlist' else updated))
-                success = response.ok and (operation == 'remove' or int(changed.get(bucket, 0) or 0) > 0)
-                already = response.ok and int(existing.get(bucket, 0) or 0) > 0
-                if success and target in ('watchlist', 'collection') and hasattr(self, '_lists_cache'):
-                    suffix = 'movie' if media_type == 'movie' else 'tv'
-                    cache_key = f"mdblist_{'watchlist' if target == 'watchlist' else 'library'}_{suffix}"
-                    self._lists_cache.pop(cache_key, None)
-            elif service == 'trakt':
-                token = ADDON.getSetting('trakt_token').strip()
-                client_id = get_trakt_client_id()
-                headers = {
-                    'Content-Type': 'application/json', 'trakt-api-version': '2',
-                    'trakt-api-key': client_id, 'Authorization': f'Bearer {token}'
-                }
-                endpoint = 'watchlist' if target == 'watchlist' else 'collection'
-                if operation == 'remove':
-                    endpoint += '/remove'
-                response = SESSION.post(f'https://api.trakt.tv/sync/{endpoint}', headers=headers,
-                                        json=payload, timeout=12)
-                data = response.json() if response.content else {}
-                counts = (data.get('added') or {}) if isinstance(data, dict) else {}
-                existing = (data.get('existing') or {}) if isinstance(data, dict) else {}
-                # Trakt reports collected TV show items under episodes, as in
-                # RedLight's add_to_collection result handling.
-                result_buckets = ('movies', 'episodes') if target == 'collection' else (bucket,)
-                success = response.ok and (operation == 'remove' or any(int(counts.get(key, 0) or 0) > 0 for key in result_buckets))
-                already = response.ok and any(int(existing.get(key, 0) or 0) > 0 for key in result_buckets)
-            elif service == 'simkl':
-                token = ADDON.getSetting('simkl_token').strip()
-                client_id = ADDON.getSetting('simkl_client_id').strip() or SIMKL_CLIENT_ID
-                headers = {'Authorization': f'Bearer {token}', 'simkl-api-key': client_id,
-                           'Content-Type': 'application/json'}
-                directive = {'from': status} if operation == 'remove' else {'to': status}
-                response = SESSION.post(f'https://api.simkl.com/sync/{"remove-from-list" if operation == "remove" else "add-to-list"}', headers=headers,
-                                        json={bucket: [{**directive, 'ids': {'tmdb': int(tmdb_id)}}]}, timeout=12)
-                data = response.json() if response.content else {}
-                added = (data.get('added') or {}) if isinstance(data, dict) else {}
-                success = response.ok and (operation == 'remove' or bool(added.get(bucket)))
-                already = False
-            else:  # WeTrakr tracking statuses use the service's sync endpoint.
-                token = ADDON.getSetting('wetrakr_token').strip()
-                client_id = ADDON.getSetting('wetrakr_client_id').strip() or WETRAKR_CLIENT_ID
-                headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json',
-                           'User-Agent': 'RyuStream', 'wetrakr-api-key': client_id,
-                           'wetrakr-api-version': '1'}
-                payload = {bucket: [{'ids': {'tmdb': int(tmdb_id)}, 'status': status}]}
-                response = (SESSION.delete('https://api.wetrakr.com/sync/tracking', headers=headers,
-                                           json=payload, timeout=12) if operation == 'remove' else
-                            SESSION.post('https://api.wetrakr.com/sync/tracking', headers=headers,
-                                         json=payload, timeout=12))
-                success = response.ok
-                already = False
-            if success:
-                if hasattr(self, '_lists_cache'):
-                    self._lists_cache.clear()
-                verb = 'Removed from' if operation == 'remove' else 'Added to'
-                target_name = ('Watchlist' if target == 'watchlist' else
-                               ('Library' if target == 'collection' else status.replace('_', ' ').title()))
-                xbmcgui.Dialog().notification(service.upper(), f'{verb} {target_name}: {title}', xbmcgui.NOTIFICATION_INFO, 2500)
-            elif already:
-                xbmcgui.Dialog().notification(service.upper(), 'Already in list', xbmcgui.NOTIFICATION_INFO, 2500)
-            else:
-                try:
-                    error_data = response.json()
-                    error_detail = (error_data.get('detail') or error_data.get('error') or error_data.get('message')
-                                    if isinstance(error_data, dict) else '')
-                except Exception:
-                    error_detail = ''
-                if not error_detail:
-                    error_detail = (getattr(response, 'text', '') or '').strip()
-                error_detail = ' '.join(str(error_detail).split())[:110]
-                message = f'HTTP {response.status_code}' + (f': {error_detail}' if error_detail else '')
-                xbmc.log(f'[RyuStream] {service} add rejected: {message}', xbmc.LOGWARNING)
-                xbmcgui.Dialog().notification(service.upper(), message, xbmcgui.NOTIFICATION_ERROR, 5000)
+                    bucket = 'movies' if media_type == 'movie' else 'shows'
+                    payload = {bucket: [{'ids': {'tmdb': int(tmdb_id)}}]}
+                    if service == 'mdblist':
+                        endpoint = (f'watchlist/items/{operation}' if target == 'watchlist'
+                                    else ('sync/collection/remove' if operation == 'remove' else 'sync/collection'))
+                        response = mdblist_request('POST', endpoint, json_data=payload)
+                        data = response.json() if response.content else {}
+                        added = (data.get('added') or {}) if isinstance(data, dict) else {}
+                        existing = (data.get('existing') or {}) if isinstance(data, dict) else {}
+                        updated = (data.get('updated') or {}) if isinstance(data, dict) else {}
+                        removed = (data.get('removed') or {}) if isinstance(data, dict) else {}
+                        changed = (removed if operation == 'remove' else
+                                   (added if target == 'watchlist' else updated))
+                        success = response.ok and (operation == 'remove' or int(changed.get(bucket, 0) or 0) > 0)
+                        already = response.ok and int(existing.get(bucket, 0) or 0) > 0
+                        if success and target in ('watchlist', 'collection') and hasattr(self, '_lists_cache'):
+                            suffix = 'movie' if media_type == 'movie' else 'tv'
+                            cache_key = f"mdblist_{'watchlist' if target == 'watchlist' else 'library'}_{suffix}"
+                            self._lists_cache.pop(cache_key, None)
+                    elif service == 'trakt':
+                        token = ADDON.getSetting('trakt_token').strip()
+                        client_id = get_trakt_client_id()
+                        headers = {
+                            'Content-Type': 'application/json', 'trakt-api-version': '2',
+                            'trakt-api-key': client_id, 'Authorization': f'Bearer {token}'
+                        }
+                        endpoint = 'watchlist' if target == 'watchlist' else 'collection'
+                        if operation == 'remove':
+                            endpoint += '/remove'
+                        response = SESSION.post(f'https://api.trakt.tv/sync/{endpoint}', headers=headers,
+                                                json=payload, timeout=12)
+                        data = response.json() if response.content else {}
+                        counts = (data.get('added') or {}) if isinstance(data, dict) else {}
+                        existing = (data.get('existing') or {}) if isinstance(data, dict) else {}
+                        # Trakt reports collected TV show items under episodes, as in
+                        # RedLight's add_to_collection result handling.
+                        result_buckets = ('movies', 'episodes') if target == 'collection' else (bucket,)
+                        success = response.ok and (operation == 'remove' or any(int(counts.get(key, 0) or 0) > 0 for key in result_buckets))
+                        already = response.ok and any(int(existing.get(key, 0) or 0) > 0 for key in result_buckets)
+                    elif service == 'simkl':
+                        token = ADDON.getSetting('simkl_token').strip()
+                        client_id = ADDON.getSetting('simkl_client_id').strip() or SIMKL_CLIENT_ID
+                        headers = {'Authorization': f'Bearer {token}', 'simkl-api-key': client_id,
+                                   'Content-Type': 'application/json'}
+                        directive = {'from': status} if operation == 'remove' else {'to': status}
+                        response = SESSION.post(f'https://api.simkl.com/sync/{"remove-from-list" if operation == "remove" else "add-to-list"}', headers=headers,
+                                                json={bucket: [{**directive, 'ids': {'tmdb': int(tmdb_id)}}]}, timeout=12)
+                        data = response.json() if response.content else {}
+                        added = (data.get('added') or {}) if isinstance(data, dict) else {}
+                        success = response.ok and (operation == 'remove' or bool(added.get(bucket)))
+                        already = False
+                    else:  # WeTrakr tracking statuses use the service's sync endpoint.
+                        token = ADDON.getSetting('wetrakr_token').strip()
+                        client_id = ADDON.getSetting('wetrakr_client_id').strip() or WETRAKR_CLIENT_ID
+                        headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json',
+                                   'User-Agent': 'RyuStream', 'wetrakr-api-key': client_id,
+                                   'wetrakr-api-version': '1'}
+                        payload = {bucket: [{'ids': {'tmdb': int(tmdb_id)}, 'status': status}]}
+                        response = (SESSION.delete('https://api.wetrakr.com/sync/tracking', headers=headers,
+                                                   json=payload, timeout=12) if operation == 'remove' else
+                                    SESSION.post('https://api.wetrakr.com/sync/tracking', headers=headers,
+                                                 json=payload, timeout=12))
+                        success = response.ok
+                        already = False
+                    if success:
+                        if hasattr(self, '_lists_cache'):
+                            self._lists_cache.clear()
+                        verb = 'Removed from' if operation == 'remove' else 'Added to'
+                        target_name = ('Watchlist' if target == 'watchlist' else
+                                       ('Library' if target == 'collection' else status.replace('_', ' ').title()))
+                        xbmcgui.Dialog().notification(service.upper(), f'{verb} {target_name}: {title}', xbmcgui.NOTIFICATION_INFO, 2500)
+                    elif already:
+                        xbmcgui.Dialog().notification(service.upper(), 'Already in list', xbmcgui.NOTIFICATION_INFO, 2500)
+                    else:
+                        try:
+                            error_data = response.json()
+                            error_detail = (error_data.get('detail') or error_data.get('error') or error_data.get('message')
+                                            if isinstance(error_data, dict) else '')
+                        except Exception:
+                            error_detail = ''
+                        if not error_detail:
+                            error_detail = (getattr(response, 'text', '') or '').strip()
+                        error_detail = ' '.join(str(error_detail).split())[:110]
+                        message = f'HTTP {response.status_code}' + (f': {error_detail}' if error_detail else '')
+                        xbmc.log(f'[RyuStream] {service} add rejected: {message}', xbmc.LOGWARNING)
+                        xbmcgui.Dialog().notification(service.upper(), message, xbmcgui.NOTIFICATION_ERROR, 5000)
         except Exception as exc:
             xbmc.log(f'[RyuStream] context add failed ({service}): {exc}', xbmc.LOGWARNING)
             xbmcgui.Dialog().notification(service.upper(), 'Request failed; check account authorization', xbmcgui.NOTIFICATION_ERROR, 3500)
@@ -3327,17 +3690,17 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                            'Authorization': f"Bearer {ADDON.getSetting('trakt_token').strip()}"}
                 path = 'watchlist' if target == 'watchlist' else ('collection' if target == 'collection' else 'watched')
                 suffix = '/'+bucket if path in ('watchlist', 'collection', 'watched') else ''
-                response = SESSION.get(f'https://api.trakt.tv/sync/{path}{suffix}', headers=headers, timeout=10)
+                response = SESSION.get(f'https://api.trakt.tv/sync/{path}{suffix}', headers=headers, timeout=5)
             elif service == 'simkl':
                 headers = {'Authorization': f"Bearer {ADDON.getSetting('simkl_token').strip()}",
                            'simkl-api-key': ADDON.getSetting('simkl_client_id').strip() or SIMKL_CLIENT_ID}
-                response = SESSION.get(f'https://api.simkl.com/sync/all-items/{bucket}/{status}', headers=headers, timeout=10)
+                response = SESSION.get(f'https://api.simkl.com/sync/all-items/{bucket}/{status}', headers=headers, timeout=5)
             else:
                 headers = {'Authorization': f"Bearer {ADDON.getSetting('wetrakr_token').strip()}",
                            'Content-Type': 'application/json', 'User-Agent': 'RyuStream',
                            'wetrakr-api-key': ADDON.getSetting('wetrakr_client_id').strip() or WETRAKR_CLIENT_ID,
                            'wetrakr-api-version': '1'}
-                response = SESSION.get(f'https://api.wetrakr.com/sync/tracking/{status}/{bucket}', headers=headers, timeout=10)
+                response = SESSION.get(f'https://api.wetrakr.com/sync/tracking/{status}/{bucket}', headers=headers, timeout=5)
             response.raise_for_status()
             return str(tmdb_id) in self._context_remote_ids(response.json())
         except Exception as exc:
@@ -3389,7 +3752,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 headers['wetrakr-api-key'] = ADDON.getSetting('wetrakr_client_id').strip() or WETRAKR_CLIENT_ID
                 headers['wetrakr-api-version'] = '1'
                 url = 'https://api.wetrakr.com/sync/tracking/watched/episodes'
-            response = SESSION.get(url, headers=headers, timeout=10)
+            response = SESSION.get(url, headers=headers, timeout=5)
             response.raise_for_status()
             return bool(episode_id and episode_id in self._context_remote_ids(response.json()))
         except Exception as exc:
@@ -3579,7 +3942,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             client_id = get_trakt_client_id()
             headers = {'Content-Type': 'application/json', 'trakt-api-version': '2',
                        'trakt-api-key': client_id, 'Authorization': f"Bearer {ADDON.getSetting('trakt_token').strip()}"}
-            response = SESSION.get('https://api.trakt.tv/users/me/lists', headers=headers, timeout=10)
+            response = SESSION.get('https://api.trakt.tv/users/me/lists', headers=headers, timeout=5)
             response.raise_for_status()
             lists = response.json()
             if not isinstance(lists, list) or not lists:
@@ -3593,7 +3956,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             if not slug:
                 return
             list_url = f'https://api.trakt.tv/users/me/lists/{slug}'
-            response = SESSION.get(f'{list_url}/items', headers=headers, timeout=10)
+            response = SESSION.get(f'{list_url}/items', headers=headers, timeout=5)
             response.raise_for_status()
             expected_type = 'movie' if media_type == 'movie' else 'show'
             exists = any(
@@ -3946,14 +4309,17 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                     return
         if srv_id in ('support', 'coffee'):
             coffee_url = "https://" + "buymeacoffee.com" + "/ryustream"
-            qr_dlg = QRAuthDialog('Support RyuStream Developer', coffee_url, 'buymeacoffee.com', 'THANK YOU!')
+            qr_target, verify_url, user_code = coffee_url, 'buymeacoffee.com', 'THANK YOU!'
+            qr_dlg = QRAuthDialog('Support RyuStream Developer', qr_target, verify_url, user_code)
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             while not qr_dlg.cancelled and not monitor.abortRequested():
                 xbmc.sleep(500)
             qr_dlg.close()
         elif srv_id == 'alldebrid':
             url = "https://" + "api." + "alldebrid.com" + "/v4/pin/get?agent=RyuStream"
-            res = SESSION.get(url, headers={'User-Agent': 'RyuStream/3.0.0'}, timeout=10).json()
+            res = SESSION.get(url, headers={'User-Agent': 'RyuStream/3.0.0'}, timeout=5).json()
             data = res.get('data', dict())
             pin = data.get('pin', '')
             check = data.get('check', '')
@@ -3962,7 +4328,10 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             if not pin:
                 error = data.get('error') or res.get('error') or 'Authorization service returned no PIN'
                 raise RuntimeError(f"AllDebrid: {error}")
-            qr_dlg = QRAuthDialog('Authorize AllDebrid', user_url, base_url, pin)
+            qr_target, verify_url, user_code = user_url, base_url, pin
+            qr_dlg = QRAuthDialog('Authorize AllDebrid', qr_target, verify_url, user_code)
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             for _ in range(60):
                 if qr_dlg.cancelled or monitor.abortRequested():
@@ -3980,7 +4349,7 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             qr_dlg.close()
         elif srv_id == 'realdebrid':
             url = "https://" + "api." + "real-debrid.com" + f"/oauth/v2/device/code?client_id={RD_CLIENT_ID}&new_credentials=yes"
-            res = SESSION.get(url, timeout=10).json()
+            res = SESSION.get(url, timeout=5).json()
             dev_code = res.get('device_code', '')
             user_code = res.get('user_code', '')
             ver_url = res.get('verification_url') or ("https://" + "real-debrid.com" + "/device")
@@ -3988,7 +4357,10 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             if not dev_code:
                 error = res.get('error') or res.get('error_description') or 'Authorization service returned no device code'
                 raise RuntimeError(f"Real-Debrid: {error}")
-            qr_dlg = QRAuthDialog('Authorize Real-Debrid', direct_url, ver_url, user_code)
+            qr_target, verify_url = direct_url, ver_url
+            qr_dlg = QRAuthDialog('Authorize Real-Debrid', qr_target, verify_url, user_code)
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             for _ in range(60):
                 if qr_dlg.cancelled or monitor.abortRequested():
@@ -4027,7 +4399,10 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             if not dev_code:
                 error = res.get('error') or 'Authorization service returned no device code'
                 raise RuntimeError(f"Premiumize: {error}")
-            qr_dlg = QRAuthDialog('Authorize Premiumize', f"{ver_url}?user_code={user_code}", ver_url, user_code)
+            qr_target, verify_url = f"{ver_url}?user_code={user_code}", ver_url
+            qr_dlg = QRAuthDialog('Authorize Premiumize', qr_target, verify_url, user_code)
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             for _ in range(60):
                 if qr_dlg.cancelled or monitor.abortRequested():
@@ -4054,7 +4429,10 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             ver_url = res.get('verification_url') or ("https://" + "trakt.tv/activate")
             if not dev_code:
                 raise RuntimeError("Trakt: Authorization service returned no device code")
-            qr_dlg = QRAuthDialog('Authorize Trakt.tv', f"{ver_url}?code={user_code}", ver_url, user_code)
+            qr_target, verify_url = f"{ver_url}?code={user_code}", ver_url
+            qr_dlg = QRAuthDialog('Authorize Trakt.tv', qr_target, verify_url, user_code)
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             for _ in range(60):
                 if qr_dlg.cancelled or monitor.abortRequested():
@@ -4073,12 +4451,15 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             qr_dlg.close()
         elif srv_id == 'simkl':
             url = "https://" + "api." + "simkl.com" + f"/oauth/pin?client_id={SIMKL_CLIENT_ID}"
-            res = SESSION.get(url, timeout=10).json()
+            res = SESSION.get(url, timeout=5).json()
             user_code = res.get('user_code', '')
             ver_url = res.get('verification_url') or ("https://" + "simkl.com" + "/pin")
             if not user_code:
                 raise RuntimeError("Simkl: Authorization service returned no PIN")
-            qr_dlg = QRAuthDialog('Authorize Simkl', f"{ver_url}/{user_code}", ver_url, user_code)
+            qr_target, verify_url = f"{ver_url}/{user_code}", ver_url
+            qr_dlg = QRAuthDialog('Authorize Simkl', qr_target, verify_url, user_code)
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             for _ in range(60):
                 if qr_dlg.cancelled or monitor.abortRequested():
@@ -4113,6 +4494,8 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                 separator = '&' if '?' in verify_url else '?'
                 qr_target = f'{verify_url}{separator}code={urllib.parse.quote(user_code)}'
                 qr_dlg = QRAuthDialog('Authorize WeTrakr', qr_target, verify_url, user_code)
+                xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+                xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
                 qr_dlg.show()
                 deadline = time.time() + expires_in
                 while time.time() < deadline and not qr_dlg.cancelled and not monitor.abortRequested():
@@ -4153,7 +4536,7 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                     if on_success:
                         on_success()
         elif srv_id == 'mdblist':
-            client_id = ADDON.getSetting('mdblist_client_id').strip()
+            client_id = (ADDON.getSetting('mdblist_client_id') or MDBLIST_CLIENT_ID).strip()
             if not client_id:
                 keyboard = xbmc.Keyboard('', 'Enter MDBList OAuth Client ID (from your MDBList app)')
                 keyboard.doModal()
@@ -4198,6 +4581,8 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
                 'Authorize MDBList', qr_target, verify_url, user_code,
                 instruction='Scan QR to open MDBList, then approve RyuStream.'
             )
+            xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+            xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
             qr_dlg.show()
             deadline = time.time() + expires_in
             while time.time() < deadline and not qr_dlg.cancelled and not monitor.abortRequested():
@@ -4255,22 +4640,69 @@ def authorize_service(srv_id, name, setting_id, on_success=None):
             if not monitor.abortRequested() and not (qr_dlg and qr_dlg.cancelled):
                 xbmcgui.Dialog().notification('MDBList', 'Authorization expired. Please try again.', xbmcgui.NOTIFICATION_WARNING, 4000)
         elif srv_id == 'torbox':
-            web_url = 'https://torbox.app/settings'
-            qr_dlg = QRAuthDialog(f"{name} API Key", web_url, web_url, "SCAN QR -> COPY API KEY")
-            qr_dlg.show()
-            while not qr_dlg.cancelled and not monitor.abortRequested():
-                xbmc.sleep(500)
-            qr_dlg.close()
+            api_base = 'https://api.torbox.app/v1/api'
+            qr_dlg = None
+            failed = False
+            try:
+                start_res = SESSION.get(f'{api_base}/user/auth/device/start?app=RyuStream', timeout=10)
+                start_res.raise_for_status()
+                body = start_res.json()
+                data = body.get('data') if isinstance(body, dict) and isinstance(body.get('data'), dict) else body
+                device_code = str(data.get('device_code') or '')
+                user_code = str(data.get('code') or data.get('user_code') or '')
+                qr_target = str(data.get('verification_url') or 'https://torbox.app/oauth/device')
+                verify_url = str(data.get('friendly_verification_url') or qr_target)
+                if not device_code or not user_code:
+                    raise RuntimeError(body.get('detail') or 'TorBox did not return a device code')
+                qr_dlg = QRAuthDialog(
+                    'Authorize TorBox', qr_target, verify_url, user_code,
+                    instruction='Scan QR to open TorBox, then approve RyuStream.'
+                )
+                xbmc.log(f'[RyuStream] QR show target={qr_target} display={verify_url} code={user_code}', xbmc.LOGINFO)
+                xbmcgui.Dialog().notification('RyuStream QR', f'Code: {user_code}', xbmcgui.NOTIFICATION_INFO, 3000)
+                qr_dlg.show()
+                deadline = time.time() + 600
+                while time.time() < deadline and not qr_dlg.cancelled and not monitor.abortRequested():
+                    xbmc.sleep(3000)
+                    tok_res = SESSION.post(
+                        f'{api_base}/user/auth/device/token',
+                        json={'device_code': device_code},
+                        timeout=10
+                    )
+                    if tok_res.status_code == 200:
+                        tok_body = tok_res.json()
+                        tok_data = tok_body.get('data') if isinstance(tok_body, dict) and isinstance(tok_body.get('data'), dict) else tok_body
+                        api_key = str(tok_data.get('access_token') or tok_data.get('token') or '')
+                        if api_key:
+                            ADDON.setSetting(setting_id, api_key)
+                            qr_dlg.close()
+                            xbmcgui.Dialog().notification('TorBox', 'Connected via QR Code!', xbmcgui.NOTIFICATION_INFO, 4000)
+                            if on_success:
+                                on_success()
+                            return
+                    elif tok_res.status_code not in (400, 401, 403, 404, 429):
+                        try:
+                            detail = tok_res.json().get('detail') or tok_res.status_code
+                        except Exception:
+                            detail = tok_res.status_code
+                        raise RuntimeError(f'TorBox authorization: {detail}')
+            except Exception as exc:
+                xbmc.log(f'[RyuStream] TorBox device authorization failed: {exc}', xbmc.LOGWARNING)
+                failed = True
+            finally:
+                if qr_dlg:
+                    qr_dlg.close()
             if monitor.abortRequested():
                 return
-            current = ADDON.getSetting(setting_id)
-            kb = xbmc.Keyboard(current, f"Paste {name} API Key")
-            kb.doModal()
-            if kb.isConfirmed():
-                ADDON.setSetting(setting_id, kb.getText().strip())
-                xbmcgui.Dialog().notification(name, 'Saved Successfully!', xbmcgui.NOTIFICATION_INFO, 3000)
-                if on_success:
-                    on_success()
+            if failed:
+                current = ADDON.getSetting(setting_id)
+                kb = xbmc.Keyboard(current, f"Paste {name} API Key")
+                kb.doModal()
+                if kb.isConfirmed() and kb.getText().strip():
+                    ADDON.setSetting(setting_id, kb.getText().strip())
+                    xbmcgui.Dialog().notification(name, 'Saved Successfully!', xbmcgui.NOTIFICATION_INFO, 3000)
+                    if on_success:
+                        on_success()
     except Exception as e:
         xbmcgui.Dialog().notification(f'{name} Error', str(e)[:60], xbmcgui.NOTIFICATION_ERROR, 5000)
 class RyuHomeWindow(xbmcgui.WindowXMLDialog):
@@ -4330,6 +4762,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         params = dict(extra_params or {})
         anime_only = bool(params.pop('_anime_only', False))
         items = fetch_tmdb(endpoint, params)
+        xbmc.log(f'[RYU-DBG] fetch_tmdb {endpoint} -> count={len(items) if isinstance(items, list) else type(items)}', xbmc.LOGINFO)
         hidden_ids = get_hidden_tmdb_ids()
         if anime_only:
             items = [item for item in items
@@ -4363,13 +4796,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             li.setProperty('year', year)
             li.setProperty('tmdb_id', str(item.get('id', '')))
             li.setProperty('media_type', m_type)
-            set_video_info(li, m_title, int(year) if str(year).isdigit() else 0, float(rating) if str(rating).replace('.','',1).isdigit() else 0.0, plot_text)
-            watched = is_item_watched(item.get('id'), m_type, watched_ids.get(m_type, set()))
-            if watched:
-                li.setProperty('is_watched', 'true')
-            set_video_info(li, m_title, int(year) if year.isdigit() else 0, float(rating), plot,
-                           watched=watched)
+            watched, _res_info = apply_listitem_status(li, m_title, item.get('id'), media_type=m_type, synced_ids=watched_ids.get(m_type, set()), year=int(year) if str(year).isdigit() else 0, rating=float(rating) if str(rating).replace('.','',1).isdigit() else 0.0, plot=plot_text)
+
             list_items.append(li)
+        xbmc.log(f'[RYU-DBG] panel={panel_id} built list_items={len(list_items)}', xbmc.LOGINFO)
         if list_items:
             panel.addItems(list_items)
     def load_default_rows(self):
@@ -4607,7 +5037,12 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             try: result['cache_summary'] = mark_provider_cache(result['streams'], get_imdb_id(tmdb_id, m_type), m_type, season, episode)
             except Exception: result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
         w = threading.Thread(target=scrape, args=(True, False), daemon=True); w.start()
-        while w.is_alive(): xbmc.sleep(100)
+        _w_deadline = time.monotonic() + 45.0
+        while w.is_alive():
+            if time.monotonic() >= _w_deadline:
+                scrape_dialog.update_status('Scraper timeout reached, finishing...', 'Using collected results')
+                break
+            xbmc.sleep(100)
         scrape_dialog.close()
         ext_done = False
         while True:
@@ -4638,7 +5073,12 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     del picker; ext_done = True
                     ed = ScrapeBackdropDialog(m_title, backdrop); ed.update_status('Searching External Scrapers...', 'CocoScrapers'); ed.show()
                     ew = threading.Thread(target=scrape, args=(False, True), daemon=True); ew.start()
-                    while ew.is_alive(): xbmc.sleep(100)
+                    _ew_deadline = time.monotonic() + 30.0
+                    while ew.is_alive():
+                        if time.monotonic() >= _ew_deadline:
+                            ed.update_status('External scraper timeout reached...', 'Using collected results')
+                            break
+                        xbmc.sleep(100)
                     ed.close(); continue
                 if sel < 0: del picker; return
                 break
@@ -4674,6 +5114,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             xbmcgui.Dialog().notification('Debrid Error', 'All attempted stream sources failed to resolve', xbmcgui.NOTIFICATION_ERROR, 5000)
             return
         selected_stream = streams[resolved_stream_index]
+        _ask_s = int(selected_stream.get('_season', season) or 0) if m_type == 'tv' else 0
+        _ask_e = int(selected_stream.get('_episode', episode) or 0) if m_type == 'tv' else 0
+        resume_start_sec = _ask_resume_start_seconds(m_type, tmdb_id, title=m_title, season=_ask_s, episode=_ask_e)
         play_li = xbmcgui.ListItem(label=m_title, path=stream_url)
         set_video_info(play_li, m_title)
         sub_provider = ADDON.getSetting('subtitle_provider')
@@ -4700,7 +5143,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 if subtitle_paths:
                     play_li.setSubtitles(subtitle_paths)
                     sub_names = ', '.join([os.path.basename(p) for p in subtitle_paths[:2]])
-                    xbmcgui.Dialog().notification('RyuStream Subtitles', f'Loaded {len(subtitle_paths)} sub(s): {sub_names}', xbmcgui.NOTIFICATION_INFO, 4000)
+                    xbmcgui.Dialog().notification('RyuStream', f'ryustream subtitle ({_ryu_submaker_lang_code()}) load', xbmcgui.NOTIFICATION_INFO, 3500)
                     xbmc.log(f'[RyuStream] attached {len(subtitle_paths)} SubMaker subtitle(s)', xbmc.LOGINFO)
             except Exception as exc:
                 xbmc.log(f'[RyuStream] Could not attach SubMaker subtitles: {exc}', xbmc.LOGWARNING)
@@ -4740,6 +5183,28 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             pass
         play_li.setProperty('media_type', m_type)
         play_li.setProperty('tmdb_id', str(tmdb_id or ''))
+        _play_imdb_id = ''
+        try:
+            _raw_imdb = get_imdb_id(tmdb_id, m_type)
+            if _raw_imdb:
+                _play_imdb_id = str(_raw_imdb).strip()
+                if _play_imdb_id.isdigit():
+                    _play_imdb_id = 'tt' + _play_imdb_id
+        except Exception:
+            _play_imdb_id = ''
+        if _play_imdb_id:
+            try:
+                _vtag = play_li.getVideoInfoTag()
+                if _vtag:
+                    _vtag.setUniqueIDs({'imdb': _play_imdb_id, 'tmdb': str(tmdb_id or '')}, 'imdb')
+            except Exception:
+                pass
+            play_li.setProperty('imdb_id', _play_imdb_id)
+            play_li.setProperty('imdbnumber', _play_imdb_id)
+            try:
+                xbmcgui.Window(10000).setProperty('ryustream.playing.imdb_id', _play_imdb_id)
+            except Exception:
+                pass
         ADDON.setSetting('watched_track_tmdb_id', str(tmdb_id or ''))
         ADDON.setSetting('watched_track_media_type', m_type)
         ADDON.setSetting('watched_track_path', stream_url)
@@ -4769,6 +5234,16 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         xbmc.sleep(150)
         if not queue_after_current:
             xbmc.Player().play(video_playlist)
+            if resume_start_sec > 0:
+                for _ in range(45):
+                    xbmc.sleep(300)
+                    if xbmc.Player().isPlayingVideo():
+                        try:
+                            if float(xbmc.Player().getTime() or 0) >= 0.4:
+                                xbmc.Player().seekTime(float(resume_start_sec))
+                                break
+                        except Exception:
+                            pass
             if manifest_url:
                 for _ in range(25):
                     xbmc.sleep(300)
@@ -4778,7 +5253,6 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                             subs = xbmc.Player().getAvailableSubtitleStreams() or []
                             if subs:
                                 xbmc.Player().setSubtitleStream(len(subs) - 1)
-                                xbmcgui.Dialog().notification('Subtitles Active', 'External subtitle enabled', xbmcgui.NOTIFICATION_INFO, 3000)
                         except Exception:
                             pass
                         break
@@ -5037,7 +5511,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                             raw_entries.append((obj['ids']['tmdb'], 'movie' if media_path == 'movies' else 'tv', obj.get('title', '')))
                 elif mode in ('next_episodes', 'inprogress_episodes'):
                     if mode == 'inprogress_episodes':
-                        response = SESSION.get(f'{t_base}/sync/playback/episodes', headers=hdr, timeout=10)
+                        response = SESSION.get(f'{t_base}/sync/playback/episodes', headers=hdr, timeout=5)
                         response.raise_for_status()
                         playback_rows = response.json() or []
                         for row in playback_rows if isinstance(playback_rows, list) else []:
@@ -5212,7 +5686,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     response = None
                 else:
                     status_path = 'favorites' if status == 'favorites' else f'tracking/{status}'
-                    response = SESSION.get(f'https://api.wetrakr.com/sync/{status_path}/{api_media_key}', headers=wt_headers, timeout=10)
+                    response = SESSION.get(f'https://api.wetrakr.com/sync/{status_path}/{api_media_key}', headers=wt_headers, timeout=5)
                     response.raise_for_status()
                     data = response.json()
                     if isinstance(data, dict):
@@ -5452,92 +5926,92 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                                 operation='add', status='plantowatch'):
         """Add or remove a Home item in a connected service."""
         try:
-            bucket = 'movies' if media_type == 'movie' else 'shows'
-            payload = {bucket: [{'ids': {'tmdb': int(tmdb_id)}}]}
-            if service == 'mdblist':
-                endpoint = (f'watchlist/items/{operation}' if target == 'watchlist'
-                            else ('sync/collection/remove' if operation == 'remove' else 'sync/collection'))
-                response = mdblist_request('POST', endpoint, json_data=payload)
-                data = response.json() if response.content else {}
-                added = (data.get('added') or {}) if isinstance(data, dict) else {}
-                existing = (data.get('existing') or {}) if isinstance(data, dict) else {}
-                updated = (data.get('updated') or {}) if isinstance(data, dict) else {}
-                removed = (data.get('removed') or {}) if isinstance(data, dict) else {}
-                changed = (removed if operation == 'remove' else
-                           (added if target == 'watchlist' else updated))
-                success = response.ok and (operation == 'remove' or int(changed.get(bucket, 0) or 0) > 0)
-                already = response.ok and int(existing.get(bucket, 0) or 0) > 0
-                if success and target in ('watchlist', 'collection') and hasattr(self, '_lists_cache'):
-                    suffix = 'movie' if media_type == 'movie' else 'tv'
-                    cache_key = f"mdblist_{'watchlist' if target == 'watchlist' else 'library'}_{suffix}"
-                    self._lists_cache.pop(cache_key, None)
-            elif service == 'trakt':
-                token = ADDON.getSetting('trakt_token').strip()
-                client_id = get_trakt_client_id()
-                headers = {
-                    'Content-Type': 'application/json', 'trakt-api-version': '2',
-                    'trakt-api-key': client_id, 'Authorization': f'Bearer {token}'
-                }
-                endpoint = 'watchlist' if target == 'watchlist' else 'collection'
-                if operation == 'remove':
-                    endpoint += '/remove'
-                response = SESSION.post(f'https://api.trakt.tv/sync/{endpoint}', headers=headers,
-                                        json=payload, timeout=12)
-                data = response.json() if response.content else {}
-                counts = (data.get('added') or {}) if isinstance(data, dict) else {}
-                existing = (data.get('existing') or {}) if isinstance(data, dict) else {}
-                # Trakt reports collected TV show items under episodes, as in
-                # RedLight's add_to_collection result handling.
-                result_buckets = ('movies', 'episodes') if target == 'collection' else (bucket,)
-                success = response.ok and (operation == 'remove' or any(int(counts.get(key, 0) or 0) > 0 for key in result_buckets))
-                already = response.ok and any(int(existing.get(key, 0) or 0) > 0 for key in result_buckets)
-            elif service == 'simkl':
-                token = ADDON.getSetting('simkl_token').strip()
-                client_id = ADDON.getSetting('simkl_client_id').strip() or SIMKL_CLIENT_ID
-                headers = {'Authorization': f'Bearer {token}', 'simkl-api-key': client_id,
-                           'Content-Type': 'application/json'}
-                directive = {'from': status} if operation == 'remove' else {'to': status}
-                response = SESSION.post(f'https://api.simkl.com/sync/{"remove-from-list" if operation == "remove" else "add-to-list"}', headers=headers,
-                                        json={bucket: [{**directive, 'ids': {'tmdb': int(tmdb_id)}}]}, timeout=12)
-                data = response.json() if response.content else {}
-                added = (data.get('added') or {}) if isinstance(data, dict) else {}
-                success = response.ok and (operation == 'remove' or bool(added.get(bucket)))
-                already = False
-            else:  # WeTrakr tracking statuses use the service's sync endpoint.
-                token = ADDON.getSetting('wetrakr_token').strip()
-                client_id = ADDON.getSetting('wetrakr_client_id').strip() or WETRAKR_CLIENT_ID
-                headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json',
-                           'User-Agent': 'RyuStream', 'wetrakr-api-key': client_id,
-                           'wetrakr-api-version': '1'}
-                payload = {bucket: [{'ids': {'tmdb': int(tmdb_id)}, 'status': status}]}
-                response = (SESSION.delete('https://api.wetrakr.com/sync/tracking', headers=headers,
-                                           json=payload, timeout=12) if operation == 'remove' else
-                            SESSION.post('https://api.wetrakr.com/sync/tracking', headers=headers,
-                                         json=payload, timeout=12))
-                success = response.ok
-                already = False
-            if success:
-                if hasattr(self, '_lists_cache'):
-                    self._lists_cache.clear()
-                verb = 'Removed from' if operation == 'remove' else 'Added to'
-                target_name = ('Watchlist' if target == 'watchlist' else
-                               ('Library' if target == 'collection' else status.replace('_', ' ').title()))
-                xbmcgui.Dialog().notification(service.upper(), f'{verb} {target_name}: {title}', xbmcgui.NOTIFICATION_INFO, 2500)
-            elif already:
-                xbmcgui.Dialog().notification(service.upper(), 'Already in list', xbmcgui.NOTIFICATION_INFO, 2500)
-            else:
-                try:
-                    error_data = response.json()
-                    error_detail = (error_data.get('detail') or error_data.get('error') or error_data.get('message')
-                                    if isinstance(error_data, dict) else '')
-                except Exception:
-                    error_detail = ''
-                if not error_detail:
-                    error_detail = (getattr(response, 'text', '') or '').strip()
-                error_detail = ' '.join(str(error_detail).split())[:110]
-                message = f'HTTP {response.status_code}' + (f': {error_detail}' if error_detail else '')
-                xbmc.log(f'[RyuStream] {service} add rejected: {message}', xbmc.LOGWARNING)
-                xbmcgui.Dialog().notification(service.upper(), message, xbmcgui.NOTIFICATION_ERROR, 5000)
+                bucket = 'movies' if media_type == 'movie' else 'shows'
+                payload = {bucket: [{'ids': {'tmdb': int(tmdb_id)}}]}
+                if service == 'mdblist':
+                    endpoint = (f'watchlist/items/{operation}' if target == 'watchlist'
+                                else ('sync/collection/remove' if operation == 'remove' else 'sync/collection'))
+                    response = mdblist_request('POST', endpoint, json_data=payload)
+                    data = response.json() if response.content else {}
+                    added = (data.get('added') or {}) if isinstance(data, dict) else {}
+                    existing = (data.get('existing') or {}) if isinstance(data, dict) else {}
+                    updated = (data.get('updated') or {}) if isinstance(data, dict) else {}
+                    removed = (data.get('removed') or {}) if isinstance(data, dict) else {}
+                    changed = (removed if operation == 'remove' else
+                               (added if target == 'watchlist' else updated))
+                    success = response.ok and (operation == 'remove' or int(changed.get(bucket, 0) or 0) > 0)
+                    already = response.ok and int(existing.get(bucket, 0) or 0) > 0
+                    if success and target in ('watchlist', 'collection') and hasattr(self, '_lists_cache'):
+                        suffix = 'movie' if media_type == 'movie' else 'tv'
+                        cache_key = f"mdblist_{'watchlist' if target == 'watchlist' else 'library'}_{suffix}"
+                        self._lists_cache.pop(cache_key, None)
+                elif service == 'trakt':
+                    token = ADDON.getSetting('trakt_token').strip()
+                    client_id = get_trakt_client_id()
+                    headers = {
+                        'Content-Type': 'application/json', 'trakt-api-version': '2',
+                        'trakt-api-key': client_id, 'Authorization': f'Bearer {token}'
+                    }
+                    endpoint = 'watchlist' if target == 'watchlist' else 'collection'
+                    if operation == 'remove':
+                        endpoint += '/remove'
+                    response = SESSION.post(f'https://api.trakt.tv/sync/{endpoint}', headers=headers,
+                                            json=payload, timeout=12)
+                    data = response.json() if response.content else {}
+                    counts = (data.get('added') or {}) if isinstance(data, dict) else {}
+                    existing = (data.get('existing') or {}) if isinstance(data, dict) else {}
+                    # Trakt reports collected TV show items under episodes, as in
+                    # RedLight's add_to_collection result handling.
+                    result_buckets = ('movies', 'episodes') if target == 'collection' else (bucket,)
+                    success = response.ok and (operation == 'remove' or any(int(counts.get(key, 0) or 0) > 0 for key in result_buckets))
+                    already = response.ok and any(int(existing.get(key, 0) or 0) > 0 for key in result_buckets)
+                elif service == 'simkl':
+                    token = ADDON.getSetting('simkl_token').strip()
+                    client_id = ADDON.getSetting('simkl_client_id').strip() or SIMKL_CLIENT_ID
+                    headers = {'Authorization': f'Bearer {token}', 'simkl-api-key': client_id,
+                               'Content-Type': 'application/json'}
+                    directive = {'from': status} if operation == 'remove' else {'to': status}
+                    response = SESSION.post(f'https://api.simkl.com/sync/{"remove-from-list" if operation == "remove" else "add-to-list"}', headers=headers,
+                                            json={bucket: [{**directive, 'ids': {'tmdb': int(tmdb_id)}}]}, timeout=12)
+                    data = response.json() if response.content else {}
+                    added = (data.get('added') or {}) if isinstance(data, dict) else {}
+                    success = response.ok and (operation == 'remove' or bool(added.get(bucket)))
+                    already = False
+                else:  # WeTrakr tracking statuses use the service's sync endpoint.
+                    token = ADDON.getSetting('wetrakr_token').strip()
+                    client_id = ADDON.getSetting('wetrakr_client_id').strip() or WETRAKR_CLIENT_ID
+                    headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json',
+                               'User-Agent': 'RyuStream', 'wetrakr-api-key': client_id,
+                               'wetrakr-api-version': '1'}
+                    payload = {bucket: [{'ids': {'tmdb': int(tmdb_id)}, 'status': status}]}
+                    response = (SESSION.delete('https://api.wetrakr.com/sync/tracking', headers=headers,
+                                               json=payload, timeout=12) if operation == 'remove' else
+                                SESSION.post('https://api.wetrakr.com/sync/tracking', headers=headers,
+                                             json=payload, timeout=12))
+                    success = response.ok
+                    already = False
+                if success:
+                    if hasattr(self, '_lists_cache'):
+                        self._lists_cache.clear()
+                    verb = 'Removed from' if operation == 'remove' else 'Added to'
+                    target_name = ('Watchlist' if target == 'watchlist' else
+                                   ('Library' if target == 'collection' else status.replace('_', ' ').title()))
+                    xbmcgui.Dialog().notification(service.upper(), f'{verb} {target_name}: {title}', xbmcgui.NOTIFICATION_INFO, 2500)
+                elif already:
+                    xbmcgui.Dialog().notification(service.upper(), 'Already in list', xbmcgui.NOTIFICATION_INFO, 2500)
+                else:
+                    try:
+                        error_data = response.json()
+                        error_detail = (error_data.get('detail') or error_data.get('error') or error_data.get('message')
+                                        if isinstance(error_data, dict) else '')
+                    except Exception:
+                        error_detail = ''
+                    if not error_detail:
+                        error_detail = (getattr(response, 'text', '') or '').strip()
+                    error_detail = ' '.join(str(error_detail).split())[:110]
+                    message = f'HTTP {response.status_code}' + (f': {error_detail}' if error_detail else '')
+                    xbmc.log(f'[RyuStream] {service} add rejected: {message}', xbmc.LOGWARNING)
+                    xbmcgui.Dialog().notification(service.upper(), message, xbmcgui.NOTIFICATION_ERROR, 5000)
         except Exception as exc:
             xbmc.log(f'[RyuStream] context add failed ({service}): {exc}', xbmc.LOGWARNING)
             xbmcgui.Dialog().notification(service.upper(), 'Request failed; check account authorization', xbmcgui.NOTIFICATION_ERROR, 3500)
@@ -5574,17 +6048,17 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                            'Authorization': f"Bearer {ADDON.getSetting('trakt_token').strip()}"}
                 path = 'watchlist' if target == 'watchlist' else ('collection' if target == 'collection' else 'watched')
                 suffix = '/'+bucket if path in ('watchlist', 'collection', 'watched') else ''
-                response = SESSION.get(f'https://api.trakt.tv/sync/{path}{suffix}', headers=headers, timeout=10)
+                response = SESSION.get(f'https://api.trakt.tv/sync/{path}{suffix}', headers=headers, timeout=5)
             elif service == 'simkl':
                 headers = {'Authorization': f"Bearer {ADDON.getSetting('simkl_token').strip()}",
                            'simkl-api-key': ADDON.getSetting('simkl_client_id').strip() or SIMKL_CLIENT_ID}
-                response = SESSION.get(f'https://api.simkl.com/sync/all-items/{bucket}/{status}', headers=headers, timeout=10)
+                response = SESSION.get(f'https://api.simkl.com/sync/all-items/{bucket}/{status}', headers=headers, timeout=5)
             else:
                 headers = {'Authorization': f"Bearer {ADDON.getSetting('wetrakr_token').strip()}",
                            'Content-Type': 'application/json', 'User-Agent': 'RyuStream',
                            'wetrakr-api-key': ADDON.getSetting('wetrakr_client_id').strip() or WETRAKR_CLIENT_ID,
                            'wetrakr-api-version': '1'}
-                response = SESSION.get(f'https://api.wetrakr.com/sync/tracking/{status}/{bucket}', headers=headers, timeout=10)
+                response = SESSION.get(f'https://api.wetrakr.com/sync/tracking/{status}/{bucket}', headers=headers, timeout=5)
             response.raise_for_status()
             return str(tmdb_id) in self._context_remote_ids(response.json())
         except Exception as exc:
@@ -5636,7 +6110,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 headers['wetrakr-api-key'] = ADDON.getSetting('wetrakr_client_id').strip() or WETRAKR_CLIENT_ID
                 headers['wetrakr-api-version'] = '1'
                 url = 'https://api.wetrakr.com/sync/tracking/watched/episodes'
-            response = SESSION.get(url, headers=headers, timeout=10)
+            response = SESSION.get(url, headers=headers, timeout=5)
             response.raise_for_status()
             return bool(episode_id and episode_id in self._context_remote_ids(response.json()))
         except Exception as exc:
@@ -5826,7 +6300,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             client_id = get_trakt_client_id()
             headers = {'Content-Type': 'application/json', 'trakt-api-version': '2',
                        'trakt-api-key': client_id, 'Authorization': f"Bearer {ADDON.getSetting('trakt_token').strip()}"}
-            response = SESSION.get('https://api.trakt.tv/users/me/lists', headers=headers, timeout=10)
+            response = SESSION.get('https://api.trakt.tv/users/me/lists', headers=headers, timeout=5)
             response.raise_for_status()
             lists = response.json()
             if not isinstance(lists, list) or not lists:
@@ -5840,7 +6314,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             if not slug:
                 return
             list_url = f'https://api.trakt.tv/users/me/lists/{slug}'
-            response = SESSION.get(f'{list_url}/items', headers=headers, timeout=10)
+            response = SESSION.get(f'{list_url}/items', headers=headers, timeout=5)
             response.raise_for_status()
             expected_type = 'movie' if media_type == 'movie' else 'show'
             exists = any(
@@ -6175,12 +6649,17 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.screen_h = xbmcgui.getScreenHeight()
         self.sx = self.screen_w / 1920.0
         self.sy = self.screen_h / 1080.0
-        self.list_x = int(24 * self.sx)
-        self.list_y = int(165 * self.sy)
-        self.list_w = self.screen_w - int(48 * self.sx)
-        self.list_h = int(790 * self.sy)
-        self.item_h = int(108 * self.sy)
-        self.item_space = int(8 * self.sy)
+        poster_x = int(34 * self.sx)
+        poster_y = int(102 * self.sy)
+        poster_w = int(468 * self.sx)
+        poster_h = int(690 * self.sy)
+        right_gap = int(28 * self.sx)
+        self.list_x = poster_x + poster_w + right_gap
+        self.list_y = int(166 * self.sy)
+        self.list_w = max(int(600 * self.sx), self.screen_w - self.list_x - int(24 * self.sx))
+        self.list_h = int(821 * self.sy)
+        self.item_h = int(70 * self.sy)
+        self.item_space = int(3 * self.sy)
         self.row_pitch = self.item_h + self.item_space
         visible_rows = max(2, int(self.list_h // max(1, self.row_pitch)))
         self.visible_rows = visible_rows
@@ -6188,6 +6667,14 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.page_step = max(1, self.visible_rows - 1)
         self.last_page_action = 0.0
         white_tex = os.path.join(ADDON_PATH, 'resources', 'skins', 'Default', 'media', 'white.png')
+        poster_art = (
+            kwargs.get('poster')
+            or kwargs.get('thumb')
+            or xbmc.getInfoLabel('ListItem.Art(poster)')
+            or xbmc.getInfoLabel('ListItem.Art(thumb)')
+            or backdrop
+            or white_tex
+        )
         # Keep focus off the native ControlList; it otherwise applies its own page movement
         # in addition to the explicit one-item navigation handled below.
         self.navigation_trap = xbmcgui.ControlButton(
@@ -6198,28 +6685,41 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, self.screen_h, backdrop or white_tex))
         self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, self.screen_h, white_tex, colorDiffuse='B807111E'))
         self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, int(155 * self.sy), white_tex, colorDiffuse='E607111E'))
-        summary_w = min(int(1400 * self.sx), int(self.screen_w * 0.74))
-        summary_x = self.screen_w - int(24 * self.sx) - summary_w
+        summary_x = self.list_x
+        summary_w = self.list_w
+        self.addControl(xbmcgui.ControlImage(
+            poster_x - int(6 * self.sx), poster_y - int(6 * self.sy),
+            poster_w + int(12 * self.sx), poster_h + int(76 * self.sy),
+            white_tex, colorDiffuse='CC0D1B2A'
+        ))
+        self.addControl(xbmcgui.ControlImage(
+            poster_x, poster_y, poster_w, poster_h,
+            poster_art, aspectRatio=0
+        ))
         self.addControl(xbmcgui.ControlLabel(
-            int(18 * self.sx), int(25 * self.sy), summary_x - int(38 * self.sx), int(58 * self.sy),
+            poster_x, poster_y + poster_h + int(10 * self.sy), poster_w, int(52 * self.sy),
+            f'[B]{title}[/B]', font='font14', textColor='FFFFFFFF', alignment=2
+        ))
+        self.addControl(xbmcgui.ControlLabel(
+            int(28 * self.sx), int(25 * self.sy), max(int(200 * self.sx), summary_x - int(48 * self.sx)), int(88 * self.sy),
             f'[B]{title}[/B]', font='font16', textColor='FFFFFFFF'
         ))
-        self.focus_band = xbmcgui.ControlImage(self.list_x, self.list_y, self.list_w, self.item_h, white_tex, colorDiffuse='5510E6BC')
-        self.addControl(self.focus_band)
         self.list_control = xbmcgui.ControlList(
             self.list_x, self.list_y, self.list_w, self.list_h,
-            'font14', '0xFFE2E8F0', '', '', '0xFF10E6BC',
+            'font10', '0xFFE2E8F0', '', '', '0xFFFFC857',
             0, 0, int(8 * self.sx), 0, self.item_h, self.item_space, 4
         )
         self.addControl(self.list_control)
-        self.focus_top = xbmcgui.ControlImage(self.list_x, self.list_y, self.list_w, max(3, int(4 * self.sy)), white_tex, colorDiffuse='FF10E6BC')
-        self.focus_bottom = xbmcgui.ControlImage(self.list_x, self.list_y + self.item_h - max(3, int(4 * self.sy)), self.list_w, max(3, int(4 * self.sy)), white_tex, colorDiffuse='FF10E6BC')
+        self.focus_band = xbmcgui.ControlImage(self.list_x, self.list_y, self.list_w, self.item_h, white_tex, colorDiffuse='3310E6BC')
+        self.focus_top = xbmcgui.ControlImage(self.list_x, self.list_y, self.list_w, max(3, int(4 * self.sy)), white_tex, colorDiffuse='FFFFC857')
+        self.focus_bottom = xbmcgui.ControlImage(self.list_x, self.list_y + self.item_h - max(3, int(4 * self.sy)), self.list_w, max(3, int(4 * self.sy)), white_tex, colorDiffuse='FFFFC857')
+        self.addControl(self.focus_band)
         self.addControl(self.focus_top)
         self.addControl(self.focus_bottom)
         self.list_items = []
         for stream in streams:
             if stream.get('source_type') == 'Action':
-                btn_lbl = '[B][COLOR FFFF8C00]>> ENABLE EXTERNAL SCRAPERS[/COLOR]  [COLOR FFFFE066](Click to search CocoScrapers)[/COLOR][/B]'
+                btn_lbl = '[B][COLOR FFFF8C00]>> EXT SCRAPERS[/COLOR]  [COLOR FFFFE066][CocoScrapers][/COLOR][/B]'
                 self.list_items.append(xbmcgui.ListItem(label=btn_lbl))
                 continue
             source_tags = {'internal': [], 'external': [], 'other': []}
@@ -6284,14 +6784,14 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
             if provider_rows:
                 cached_count = sum(1 for item in provider_rows if item.get('cache_status') == 'CACHED')
                 cache_parts.append(f'{badge} CACHED {cached_count}/{len(provider_rows)}')
-        cache_counts_text = 'CACHE: ' + ('  |  '.join(cache_parts) if cache_parts else 'NO PROVIDERS ENABLED')
+        cache_counts_text = ''
         self.total_summary = xbmcgui.ControlLabel(
             summary_x + int(14 * self.sx), int(94 * self.sy), summary_w - int(28 * self.sx), int(58 * self.sy),
-            f"[B]TOTAL {total_found}[/B]   |   4K {counts['4K']}   |   1080p {counts['1080p']}   |   720p {counts['720p']}[CR]{cache_counts_text}",
+            f"[B]TOTAL {total_found}[/B]   |   4K {counts['4K']}   |   1080p {counts['1080p']}   |   720p {counts['720p']}",
             font='font12', textColor='FFFFFFFF', alignment=0
         )
         self.resolve_status = xbmcgui.ControlLabel(
-            summary_x + int(14 * self.sx), int(157 * self.sy), summary_w - int(28 * self.sx), int(38 * self.sy),
+            summary_x + int(14 * self.sx), int(126 * self.sy), summary_w - int(28 * self.sx), int(38 * self.sy),
             '', font='font12', textColor='FF10E6BC', alignment=0
         )
         self.addControl(self.source_summary)
@@ -6336,30 +6836,85 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         index = max(0, self.list_control.getSelectedPosition())
         self.page_label.setLabel(f'Item {min(len(self.streams), index + 1)} / {len(self.streams)}')
 
-    def _move_selection(self, delta):
-        if not self.streams:
-            return
-        current = self.list_control.getSelectedPosition()
-        if current < 0:
-            current = 0
-        target = max(0, min(len(self.streams) - 1, current + delta))
-        if target < self.viewport_start:
-            self.viewport_start = target
-        elif target >= self.viewport_start + self.visible_rows:
-            self.viewport_start = target - self.visible_rows + 1
-        self.list_control.selectItem(target)
-        self.setFocus(self.navigation_trap)
-        self._update_focus_band()
-        self._update_page_label()
-        xbmc.log(f'[RyuStream] stream navigation delta={delta} selected={target}', xbmc.LOGDEBUG)
+    def _calc_viewport_4rows(self, target):
+        vis = max(1, int(getattr(self, "visible_rows", 1) or 1))
+        total = len(getattr(self, "streams", []) or [])
+        max_vp = max(0, total - vis)
+        vp = max(0, min(max_vp, int(getattr(self, "viewport_start", 0) or 0)))
 
-    def _update_focus_band(self):
-        index = max(0, self.list_control.getSelectedPosition())
-        row = max(0, min(self.visible_rows - 1, index - self.viewport_start))
+        # ขยับลงมาถึงแถวที่ 4 (offset >= 4) แล้วดึงหน้าต่างขึ้นทีละขั้น
+        step_down = min(4, max(1, vis - 1))
+
+        if target < vp:
+            vp = target
+        elif target - vp >= step_down:
+            vp = target - step_down
+
+        return max(0, min(max_vp, vp))
+
+    def _apply_focus_visuals(self, index):
+        vis = max(1, int(getattr(self, "visible_rows", 1) or 1))
+        vp = int(getattr(self, "viewport_start", 0) or 0)
+        row = max(0, min(vis - 1, index - vp))
         row_y = self.list_y + row * self.row_pitch
         self.focus_band.setPosition(self.list_x, row_y)
         self.focus_top.setPosition(self.list_x, row_y)
         self.focus_bottom.setPosition(self.list_x, row_y + self.item_h - max(3, int(4 * self.sy)))
+
+    def _move_selection(self, delta):
+        if not self.streams:
+            return
+        total = len(self.streams)
+        current = int(getattr(self, "_logical_index", -1))
+        if current < 0:
+            pos = self.list_control.getSelectedPosition()
+            current = pos if pos >= 0 else 0
+        current = max(0, min(total - 1, current))
+
+        target = max(0, min(total - 1, current + delta))
+        self._logical_index = target
+
+        prev_vp = int(getattr(self, "viewport_start", 0) or 0)
+        new_vp = self._calc_viewport_4rows(target)
+        self.viewport_start = new_vp
+
+        try:
+            self.setFocus(self.list_control)
+        except Exception:
+            pass
+
+        # ขยับมุมมอง ControlList ตามการเปลี่ยนแปลงของ viewport_start โดยไม่ทำให้ index คลาดเคลื่อน
+        if new_vp > prev_vp:
+            try:
+                jump_idx = min(total - 1, new_vp + max(0, int(getattr(self, "visible_rows", 1) or 1)) - 1)
+                self.list_control.selectItem(jump_idx)
+            except Exception:
+                pass
+        elif new_vp < prev_vp:
+            try:
+                self.list_control.selectItem(new_vp)
+            except Exception:
+                pass
+
+        try:
+            self.list_control.selectItem(target)
+        except Exception:
+            pass
+
+        self._apply_focus_visuals(target)
+        self._update_page_label()
+        xbmc.log(
+            f"[RyuStream] stream navigation delta={delta} target={target} actual={self.list_control.getSelectedPosition()} vp={self.viewport_start} vis={self.visible_rows}",
+            xbmc.LOGINFO,
+        )
+
+    def _update_focus_band(self):
+        index = int(getattr(self, "_logical_index", -1))
+        if index < 0:
+            pos = self.list_control.getSelectedPosition()
+            index = pos if pos >= 0 else 0
+        self.viewport_start = self._calc_viewport_4rows(index)
+        self._apply_focus_visuals(index)
 
     def onAction(self, action):
         action_id = action.getId()
@@ -6443,6 +6998,143 @@ def manage_external_scraper():
         xbmcgui.NOTIFICATION_WARNING,
         5000
     )
+# RYU_CORNER_POPUP_START
+import xbmc as _ryu_xbmc, xbmcgui as _ryu_xbmcgui, xbmcaddon as _ryu_xbmcaddon
+
+class NextEpisodeCornerPopup(_ryu_xbmcgui.WindowXMLDialog):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.confirmed = False
+        self.msg_text = str(kwargs.get('msg_text', 'Play next episode?'))
+
+    def onInit(self):
+        try:
+            self.getControl(3002).setLabel(self.msg_text)
+        except Exception:
+            pass
+        try:
+            self.setFocusId(3001)
+        except Exception:
+            pass
+
+    def onClick(self, controlId):
+        if controlId == 3001:
+            self.confirmed = True
+            self.close()
+        elif controlId == 3003:
+            self.confirmed = False
+            self.close()
+
+    def onAction(self, action):
+        if action.getId() in (9, 10, 92, 110):
+            self.confirmed = False
+            self.close()
+
+def ryu_show_next_ep_dialog(heading, line1):
+    addon_path = _ryu_xbmcaddon.Addon().getAddonInfo('path')
+    text_out = (str(heading or '') + ' - ' + str(line1 or '')).strip(' -')
+    try:
+        if not _ryu_xbmc.Player().isPlayingVideo():
+            return False
+        try:
+            _ryu_xbmc.executebuiltin('Dialog.Close(seekbar,true)')
+            _ryu_xbmc.executebuiltin('Dialog.Close(videoosd,true)')
+            _ryu_xbmc.executebuiltin('Action(18)')
+        except Exception:
+            pass
+        win = NextEpisodeCornerPopup('ryu_next_ep_popup.xml', addon_path, 'Default', '1080i', msg_text=text_out)
+        win.doModal()
+        res = bool(win.confirmed) and bool(_ryu_xbmc.Player().isPlayingVideo())
+        del win
+        return res
+    except Exception as e:
+        _ryu_xbmc.log('RyuStream CornerPopup error: ' + str(e), _ryu_xbmc.LOGWARNING)
+        return False
+# RYU_CORNER_POPUP_END
+# RYU_RESUME_POPUP_START
+import threading as _ryu_threading, time as _ryu_time
+
+class ResumeCornerPopup(_ryu_xbmcgui.WindowXMLDialog):
+    def __init__(self, *args, **kwargs):
+        self.confirmed = False
+        self.base_msg = str(kwargs.pop('msg_text', 'Resume playback?'))
+        self.timeout_sec = float(kwargs.pop('timeout_sec', 15.0))
+        self._closed = False
+        super().__init__(*args, **kwargs)
+
+    def _set_countdown_label(self, sec_left):
+        sec_int = max(0, int(sec_left))
+        try:
+            self.getControl(3002).setLabel(f"{self.base_msg}\nAuto start over in {sec_int}s")
+        except Exception:
+            pass
+
+    def _auto_close_worker(self):
+        deadline = _ryu_time.monotonic() + self.timeout_sec
+        last_shown = None
+        while not self._closed:
+            now = _ryu_time.monotonic()
+            rem = max(0.0, deadline - now)
+            sec_int = int(rem + 0.999) if rem > 0 else 0
+            if sec_int != last_shown:
+                last_shown = sec_int
+                self._set_countdown_label(sec_int)
+            if rem <= 0.0:
+                self._closed = True
+                try:
+                    self.confirmed = False
+                    self.close()
+                except Exception:
+                    pass
+                return
+            _ryu_time.sleep(0.2)
+
+    def onInit(self):
+        self._set_countdown_label(int(self.timeout_sec))
+        try:
+            self.setFocusId(3001)
+        except Exception:
+            pass
+        try:
+            t = _ryu_threading.Thread(target=self._auto_close_worker, daemon=True)
+            t.start()
+        except Exception:
+            pass
+
+    def onClick(self, controlId):
+        self._closed = True
+        if controlId == 3001:
+            self.confirmed = True
+            self.close()
+        elif controlId == 3003:
+            self.confirmed = False
+            self.close()
+
+    def onAction(self, action):
+        if action.getId() in (9, 10, 92, 110):
+            self._closed = True
+            self.confirmed = False
+            self.close()
+
+def ryu_show_resume_dialog(msg_text, timeout_sec=15.0):
+    addon_path = _ryu_xbmcaddon.Addon().getAddonInfo('path')
+    try:
+        win = ResumeCornerPopup('ryu_resume_popup.xml', addon_path, 'Default', '1080i', msg_text=msg_text, timeout_sec=timeout_sec)
+        win.doModal()
+        res = bool(win.confirmed)
+        del win
+        return res
+    except Exception as e:
+        _ryu_xbmc.log('RyuStream ResumePopup error: ' + str(e), _ryu_xbmc.LOGWARNING)
+        return None
+# RYU_RESUME_POPUP_END
+# RYU_SUB_LABEL_HELPER_START
+def _ryu_submaker_lang_code(*args, **kwargs):
+    try:
+        return _ryu_target_sub_lang()
+    except Exception:
+        return 'th'
+
 def router():
     params = {}
     if len(sys.argv) > 2 and sys.argv[2]:
@@ -6476,33 +7168,123 @@ def router():
     if action == 'manage_external_scraper':
         manage_external_scraper()
         return
-    if action == 'clear_cache':
+    if action == 'clear_resume_progress':
+        clear_all_resume_progress()
+        xbmcgui.Dialog().notification('RyuStream', 'Cleared local resume progress', xbmcgui.NOTIFICATION_INFO, 2500)
+        sys.exit(0)
+
         ctype = params.get('type', 'all')
         if ctype in ('tmdb', 'all'):
             clear_db_cache(optimize=(ctype == 'all'))
         xbmcgui.Dialog().notification('RyuStream Cache', f'Cleared ({ctype})', xbmcgui.NOTIFICATION_INFO, 3000)
         return
-    if action == 'ask_next_episode':
-        tmdb_id = params.get('tmdb_id', '')
-        title = params.get('title', 'TV Show')
+    if action == "ask_next_episode":
+        import time as _ryu_time
+        tmdb_id = params.get("tmdb_id", "")
+        title = params.get("title", "TV Show")
         try:
-            season, episode = int(params.get('season', '1')), int(params.get('episode', '1'))
+            season, episode = int(params.get("season", "1")), int(params.get("episode", "1"))
         except ValueError:
             return
-        if not xbmcgui.Dialog().yesno(
-            'Scrape Next Episode?',
-            f'{title}: scrape the next episode now? Selecting a stream will queue it after the current episode.'
-        ):
+        try:
+            cur_playing = xbmc.Player().getPlayingFile() if xbmc.Player().isPlayingVideo() else ""
+        except Exception:
+            cur_playing = ""
+        track_path = ADDON.getSetting("next_episode_track_path") or cur_playing or ""
+        already_prompted = (ADDON.getSetting("next_episode_prompted_path") or "").strip().lower()
+        cur_low = (cur_playing or track_path or "").strip().lower()
+        try:
+            last_ts = float(ADDON.getSetting("next_episode_last_prompt_ts") or "0")
+        except Exception:
+            last_ts = 0.0
+        if cur_low and already_prompted == cur_low and (_ryu_time.time() - last_ts) < 20.0:
             return
+        if cur_low:
+            ADDON.setSetting("next_episode_prompted_path", cur_low)
+        ADDON.setSetting("next_episode_last_prompt_ts", str(_ryu_time.time()))
         next_season, next_episode = RyuHomeWindow.get_next_episode(None, tmdb_id, season, episode)
-        li = xbmcgui.ListItem(label=str(title)[:145])
-        li.setProperty('tmdb_id', str(tmdb_id))
-        li.setProperty('media_type', 'tv')
-        win = RyuHomeWindow('ryu_home.xml', ADDON_PATH, 'Default', '1080i')
-        win.play_media_item(li, episode_override=(next_season, next_episode), queue_after_current=True)
+        confirmed = ryu_show_next_ep_dialog(f"Next Episode: S{next_season:02d}E{next_episode:02d}", f"{title} - Play next episode?")
+        if not confirmed:
+            ADDON.setSetting("next_episode_pending", "false")
+            ADDON.setSetting("next_episode_pending_tmdb_id", "")
+            ADDON.setSetting("next_episode_pending_title", "")
+            ADDON.setSetting("next_episode_pending_season", "")
+            ADDON.setSetting("next_episode_pending_episode", "")
+            ADDON.setSetting("next_episode_pending_source", "")
+            ADDON.setSetting("next_episode_track_path", "")
+            return
+        prev_source = track_path or cur_playing or ""
+        ADDON.setSetting("next_episode_pending", "true")
+        ADDON.setSetting("next_episode_pending_tmdb_id", str(tmdb_id))
+        ADDON.setSetting("next_episode_pending_title", str(title))
+        ADDON.setSetting("next_episode_pending_season", str(next_season))
+        ADDON.setSetting("next_episode_pending_episode", str(next_episode))
+        ADDON.setSetting("next_episode_pending_source", str(prev_source))
+        ADDON.setSetting("next_episode_track_season", str(next_season))
+        ADDON.setSetting("next_episode_track_episode", str(next_episode))
         return
+
     win = RyuHomeWindow('ryu_home.xml', ADDON_PATH, 'Default', '1080i')
     win.doModal()
     del win
 if __name__ == '__main__':
     router()
+
+
+def _ryu_target_sub_lang():
+    keys = (
+        'subtitle_lang', 'sub_lang', 'preferred_subtitle_lang',
+        'submaker_lang', 'subtitles_lang', 'subtitle_language',
+        'sub_language', 'pref_sub_lang'
+    )
+    mapping = {
+        'thai': 'th', 'th': 'th', 'tha': 'th',
+        'english': 'en', 'en': 'en', 'eng': 'en',
+        'japanese': 'ja', 'ja': 'ja', 'jpn': 'ja',
+        'korean': 'ko', 'ko': 'ko', 'kor': 'ko',
+        'chinese': 'zh', 'zh': 'zh', 'chi': 'zh', 'zho': 'zh',
+        'portuguese': 'pt', 'pt': 'pt', 'por': 'pt',
+    }
+    for k in keys:
+        try:
+            raw = (ADDON.getSetting(k) or '').strip().lower()
+            if raw:
+                return mapping.get(raw, raw)
+        except Exception:
+            pass
+    return 'th'
+
+
+def _ryu_prepare_subtitles(sub_paths, target_lang=None):
+    if not sub_paths:
+        return []
+    lang = (target_lang or _ryu_target_sub_lang() or 'th').strip().lower()
+    aliases = {
+        'th': ('th', 'tha', 'thai'),
+        'en': ('en', 'eng', 'english'),
+    }.get(lang, (lang,))
+    scored = []
+    for idx, raw_path in enumerate(sub_paths):
+        sp = str(raw_path or '').strip()
+        if not sp:
+            continue
+        low_name = os.path.basename(sp).lower()
+        matched = any(
+            f'.{a}.' in low_name or low_name.endswith(f'.{a}.srt') or low_name.endswith(f'.{a}.ass') or low_name.endswith(f'.{a}.vtt')
+            for a in aliases
+        )
+        out_path = sp
+        if matched and os.path.isfile(sp):
+            root, ext = os.path.splitext(sp)
+            if f'.{lang}' not in os.path.basename(root).lower():
+                renamed = f"{root}.{lang}{ext}"
+                try:
+                    if not os.path.exists(renamed):
+                        shutil.copy2(sp, renamed)
+                    out_path = renamed
+                except Exception:
+                    out_path = sp
+        rank = 0 if matched else 1
+        scored.append((rank, idx, out_path))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored]
