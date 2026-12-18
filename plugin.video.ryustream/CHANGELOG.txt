@@ -1,3 +1,8 @@
+v3.4.92 (2026-12-17)
+- Fixed FullscreenStreamPickerDialog 4-row viewport calculation, selection movement, and focus rendering
+- Adjusted stream list top position and height (list_y=166*sy, list_h=821*sy) to prevent top summary overlap
+- Cleaned up duplicate focus/viewport helpers in FullscreenStreamPickerDialog
+
 v3.4.91 (2026-12-12)
 - Added auto-show poster & clearlogo player overlay
 
