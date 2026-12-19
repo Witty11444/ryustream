@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?>
+﻿<?xml version="1.0" encoding="UTF-8"?>
 <addons>
 <addon id="plugin.video.ryustream" name="RyuStream" version="3.4.93" provider-name="RyuStream">
   <requires>
@@ -12,7 +12,7 @@
   <extension point="xbmc.service" library="service.py" start="login" />
   <extension point="xbmc.addon.metadata">
     <news>v3.4.91 (2026-12-12)
-- Added auto-show poster & clearlogo player overlay</news>
+- Added auto-show poster &amp; clearlogo player overlay</news>
     <summary lang="en_GB">RyuStream - Lightweight Debrid &amp; Cloud Media Hub</summary>
     <description lang="en_GB">Fast, ultra-lightweight Kodi video addon with QR Device Auth, Internal Scrapers, and Multi-Debrid support.</description>
     <platform>all</platform>
