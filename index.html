@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -10,11 +10,11 @@
     .badge { display: inline-block; background: rgba(16,185,129,0.15); color: #10b981; border: 1px solid #10b981; padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 700; }
     h1 { font-size: 42px; margin: 12px 0 8px; color: #ffffff; letter-spacing: 1px; }
     .sub { color: #94a3b8; font-size: 16px; margin-bottom: 28px; }
-    .btns { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 36px; }
+    .btns { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
     .btn { text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 700; font-size: 15px; }
     .btn-primary { background: #10b981; color: #080c14; }
-    .btn-secondary { background: #1e293b; color: #ffffff; border: 1px solid #334155; }
     .btn-coffee { background: #fbbf24; color: #080c14; }
+    .note { background: #1e293b; border-left: 4px solid #fbbf24; padding: 10px 14px; border-radius: 6px; font-size: 13px; color: #fef3c7; margin-bottom: 32px; }
     .card { background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 24px; margin-bottom: 24px; }
     h2 { margin-top: 0; color: #10b981; font-size: 20px; }
     code { background: #1e293b; color: #38bdf8; padding: 3px 8px; border-radius: 6px; font-size: 14px; }
@@ -33,11 +33,14 @@
 
     <div class="btns">
       <a class="btn btn-primary" href="repository.ryustream-1.1.5.zip" data-goatcounter-click="click-download-repo" data-goatcounter-title="Download Repository Zip">Download Repository (Recommended)</a>
-      <a class="btn btn-secondary" href="plugin.video.ryustream-3.4.93.zip">Direct Add-on (v3.4.93)</a>
       <a class="btn btn-coffee" href="https://buymeacoffee.com/ryustream" target="_blank" data-goatcounter-click="click-buy-me-a-coffee" data-goatcounter-title="Buy Me a Coffee">Buy Me a Coffee</a>
     </div>
 
-        <div class="card">
+    <div class="note">
+      <b>Note:</b> Do not use GitHub's <b>Code &rarr; Download ZIP</b> button. Install via <code>repository.ryustream-1.1.5.zip</code> only. If Kodi File Manager shows <code>0.00 B</code>, copy the ZIP to local storage before using <i>Install from zip file</i>.
+    </div>
+
+    <div class="card">
       <h2>App Screenshots</h2>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-top:12px;">
         <img src="screenshots/01-home.png" alt="Home Screen" style="width:100%;border-radius:10px;border:1px solid #1f2937;">
@@ -68,7 +71,6 @@
     <div class="card files">
       <h2>Direct File Index (Kodi File Manager)</h2>
       <a href="repository.ryustream-1.1.5.zip" data-goatcounter-click="click-download-repo" data-goatcounter-title="Download Repository Zip">repository.ryustream-1.1.5.zip</a>
-      <a href="plugin.video.ryustream-3.4.93.zip">plugin.video.ryustream-3.4.93.zip</a>
     </div>
 
     <div class="footer">
@@ -78,5 +80,3 @@
 <script data-goatcounter="https://ryustream.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
 </body>
 </html>
-
-
