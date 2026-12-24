@@ -223,6 +223,7 @@ def init_db():
         c = conn.cursor()
         c.execute('CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, data TEXT, expires INTEGER)')
         c.execute('CREATE TABLE IF NOT EXISTS watched_history (media_type TEXT NOT NULL, tmdb_id TEXT NOT NULL, watched_at INTEGER NOT NULL, PRIMARY KEY (media_type, tmdb_id))')
+        c.execute('CREATE TABLE IF NOT EXISTS watched_episodes (tmdb_id TEXT NOT NULL, season_no INTEGER NOT NULL, episode_no INTEGER NOT NULL, watched_at INTEGER NOT NULL, PRIMARY KEY (tmdb_id, season_no, episode_no))')
         c.execute('CREATE TABLE IF NOT EXISTS playback_progress (media_type TEXT NOT NULL, tmdb_id TEXT NOT NULL, season INTEGER NOT NULL DEFAULT 0, episode INTEGER NOT NULL DEFAULT 0, resume_percent REAL NOT NULL DEFAULT 0, curr_time REAL NOT NULL DEFAULT 0, total_time REAL NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (media_type, tmdb_id, season, episode))')
         conn.commit()
         conn.close()
@@ -313,14 +314,16 @@ def get_opensubtitles_com(media_type, imdb_id, season=1, episode=1, release_name
                     fh.write(srt_res.content)
                     fh.close()
                     subtitle_paths.append(target)
-                if subtitle_paths:
-                    return subtitle_paths
+                _filtered_api = _ryu_filter_sub_paths(subtitle_paths, fallback_eng=True)
+                if _filtered_api:
+                    return _filtered_api
         except Exception as exc:
             xbmc.log(f'[RyuStream] OpenSubtitles API fallback to public: {exc}', xbmc.LOGWARNING)
 
     public_manifest = 'https://' + 'opensubtitles-v3.strem.io/manifest.json'
     xbmc.log(f'[RyuStream] Fetching OpenSubtitles Public for {imdb_id} S{season}E{episode}', xbmc.LOGINFO)
-    return get_submaker_subtitles(public_manifest, media_type, imdb_id, season, episode, release_name)
+    _pub_subs = get_submaker_subtitles(public_manifest, media_type, imdb_id, season, episode, release_name)
+    return _ryu_filter_sub_paths(_pub_subs, fallback_eng=True)
 
 def get_submaker_subtitles(manifest_url, media_type, imdb_id, season=1, episode=1, release_name='', size_bytes=None, video_hash=''):
     """Download subtitle files from SubMaker ElfHosted: 1 match when submaker_lang matches, up to 3 fallback."""
@@ -399,7 +402,7 @@ def get_submaker_subtitles(manifest_url, media_type, imdb_id, season=1, episode=
         fmt = str(subtitle.get('format') or 'srt').lower()
         ext = fmt if fmt in ('srt', 'ass', 'ssa', 'vtt', 'sub') else 'srt'
         lang_tag = re.sub(r'[^a-zA-Z0-9_-]', '', str(subtitle.get('lang') or subtitle.get('language') or f'sub{index}'))[:15]
-        target = os.path.join(temp_dir, f'ryustream_elfhost_{index}_{lang_tag}.{ext}')
+        target = os.path.join(temp_dir, f'ryustream_os_sub_{index}_{lang_tag}.{ext}')
         try:
             if index > 0:
                 _sub_time.sleep(0.6)
@@ -439,15 +442,48 @@ def clear_watched_cache(service=None):
         conn.execute('DELETE FROM cache WHERE substr(key, 1, ?) = ?', (len(prefix), prefix))
         conn.commit()
         conn.close()
+
+def _riyu_record_movie_watched(tmdb_id):
+    tid = str(tmdb_id or "").strip()
+    if not tid:
+        return
+    try:
+        import sqlite3, time
+        init_db()
+        with DB_LOCK:
+            conn = sqlite3.connect(DB_PATH, timeout=15)
+            try:
+                conn.execute("CREATE TABLE IF NOT EXISTS watched_movies (tmdb_id TEXT PRIMARY KEY, watched_at INTEGER NOT NULL)")
+                now_ts = int(time.time())
+                conn.execute("REPLACE INTO watched_movies (tmdb_id, watched_at) VALUES (?, ?)", (tid, now_ts))
+                conn.execute("REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)", ("movie", tid, now_ts))
+                conn.commit()
+            finally:
+                conn.close()
+            try:
+                __import__("threading").Thread(target=_riyu_scrobble_worker, args=("movie", tid, 0, 0, now_ts), daemon=True).start()
+            except Exception:
+                xbmc.log('[RyuStream] scrobble_spawn_err_444: ' + __import__('traceback').format_exc(), xbmc.LOGWARNING)
+    except Exception:
+        pass
+
 def get_local_watched_tmdb_ids(media_type):
     if media_type not in ('movie', 'tv'):
         return set()
     init_db()
     with DB_LOCK:
         conn = sqlite3.connect(DB_PATH, timeout=15)
-        rows = conn.execute('SELECT tmdb_id FROM watched_history WHERE media_type = ?', (media_type,)).fetchall()
-        conn.close()
-    return {str(row[0]) for row in rows if row and row[0]}
+        try:
+            if media_type == 'movie':
+                has_tbl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watched_movies'").fetchone()
+                if has_tbl:
+                    m_rows = conn.execute('SELECT tmdb_id FROM watched_movies').fetchall()
+                    if m_rows:
+                        return {str(row[0]).strip() for row in m_rows if row and str(row[0]).strip()}
+            rows = conn.execute('SELECT tmdb_id FROM watched_history WHERE media_type = ?', (media_type,)).fetchall()
+        finally:
+            conn.close()
+    return {str(row[0]).strip() for row in rows if row and str(row[0]).strip()}
 def get_hidden_tmdb_ids():
     raw = ADDON.getSetting('hidden_tmdb_items').strip()
     return {value.strip() for value in raw.split(',') if value.strip()}
@@ -478,9 +514,11 @@ def get_resume_progress(media_type, tmdb_id, season=0, episode=0):
         init_db()
         with DB_LOCK:
             conn = sqlite3.connect(DB_PATH, timeout=15)
+            types_to_check = ('tv', 'episode') if media_type in ('tv', 'episode', 'show') else ('movie',)
+            placeholders = ','.join('?' for _ in types_to_check)
             row = conn.execute(
-                'SELECT resume_percent, curr_time, total_time FROM playback_progress WHERE media_type = ? AND tmdb_id = ? AND season = ? AND episode = ?',
-                (p_type, str(tmdb_id), s_num, e_num)
+                f'SELECT resume_percent, curr_time, total_time FROM playback_progress WHERE media_type IN ({placeholders}) AND tmdb_id = ? AND season = ? AND episode = ? ORDER BY updated_at DESC LIMIT 1',
+                (*types_to_check, str(tmdb_id), s_num, e_num)
             ).fetchone()
             conn.close()
         if row and float(row[0] or 0) > 0:
@@ -497,8 +535,8 @@ def format_status_label(base_label, watched=False, resume_info=None, media_type=
     pct = int(round(float(resume_info.get('percent', 0)))) if (resume_ok and isinstance(resume_info, dict)) else 0
 
     suffixes = []
-    if watched and show_check and '✓' not in text:
-        suffixes.append('✓')
+    if watched and show_check and 'WATCHED' not in text:
+        suffixes.append('WATCHED')
     elif (not watched) and resume_ok and show_ring and pct > 0:
         tag = f'[{pct}%]'
         if tag not in text:
@@ -513,7 +551,7 @@ def apply_listitem_status(li, base_label, tmdb_id, media_type='movie', season=0,
     resume_info = get_resume_progress(media_type, tmdb_id, season=season, episode=episode) if not watched else None
     display_label = format_status_label(base_label, watched=watched, resume_info=resume_info, media_type=media_type)
     li.setLabel(display_label)
-    li.setProperty('status_badge', '✓' if (watched and ADDON.getSetting('show_watched_checkmark') != 'false') else (f"{int(round(float(resume_info.get('percent', 0))))}%" if resume_info else ''))
+    li.setProperty('status_badge', 'WATCHED' if (watched and ADDON.getSetting('show_watched_checkmark') != 'false') else (f"{int(round(float(resume_info.get('percent', 0))))}%" if resume_info else ''))
     set_video_info(
         li,
         display_label,
@@ -535,6 +573,21 @@ def _format_resume_clock(sec):
     m = (s % 3600) // 60
     rem = s % 60
     return f"{h}:{m:02d}:{rem:02d}" if h > 0 else f"{m:02d}:{rem:02d}"
+
+def _ryu_wait_resume_popup_closed(max_wait_ms=1500):
+    try:
+        xbmc.executebuiltin('Dialog.Close(busydialog,true)')
+        step = 100
+        waited = 0
+        while waited < max_wait_ms:
+            active = xbmc.getCondVisibility('Window.IsActive(ryu_resume_popup.xml)')
+            if not active:
+                break
+            xbmc.sleep(step)
+            waited += step
+        xbmc.sleep(150)
+    except Exception:
+        pass
 
 def _ask_resume_start_seconds(media_type, tmdb_id, title="", season=0, episode=0):
     info = get_resume_progress(media_type, tmdb_id, season=season, episode=episode)
@@ -558,11 +611,9 @@ def _ask_resume_start_seconds(media_type, tmdb_id, title="", season=0, episode=0
     except TypeError:
         try:
             return curr if xbmcgui.Dialog().yesno("Resume Playback", msg, "Start Over", "Resume") else 0.0
-        except Exception:
-            return 0.0
         except Exception as ex:
             xbmc.log(f"[RyuStream][RESUME_ASK_ERR] {ex}", xbmc.LOGERROR)
-        return 0.0
+            return 0.0
 
 def clear_all_resume_progress():
     try:
@@ -575,6 +626,103 @@ def clear_all_resume_progress():
         return True
     except Exception:
         return False
+
+def save_resume_progress(media_type, tmdb_id, curr_time, total_time, season=0, episode=0, min_seconds=15):
+    try:
+        curr = float(curr_time or 0.0)
+        total = float(total_time or 0.0)
+        if curr < float(min_seconds):
+            return False
+        pct = (curr / total * 100.0) if total > 0 else 0.0
+        if total > 0 and pct >= 95.0:
+            return False
+        tid = str(tmdb_id or "").strip()
+        if not tid:
+            return False
+        mt = "movie" if str(media_type).lower() == "movie" else "tv"
+        s_no = int(season or 0) if mt == "tv" else 0
+        e_no = int(episode or 0) if mt == "tv" else 0
+        now_ts = int(__import__("time").time())
+        init_db()
+        with DB_LOCK:
+            conn = sqlite3.connect(DB_PATH, timeout=15)
+            conn.execute(
+                """REPLACE INTO playback_progress
+                   (media_type, tmdb_id, season, episode, resume_percent, curr_time, total_time, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (mt, tid, s_no, e_no, pct, curr, total, now_ts),
+            )
+            conn.commit()
+            conn.close()
+        return True
+    except Exception as ex:
+        try:
+            xbmc.log(f"[RyuStream][RESUME_SAVE_ERR] {ex}", xbmc.LOGWARNING)
+        except Exception:
+            pass
+        return False
+
+
+def _riyu_safe_player_times(player=None):
+    try:
+        pl = player if player is not None else xbmc.Player()
+        if not pl.isPlaying():
+            return 0.0, 0.0
+        cur = float(pl.getTime() or 0.0)
+        tot = float(pl.getTotalTime() or 0.0)
+        return (cur if cur > 0 else 0.0), (tot if tot > 0 else 0.0)
+    except Exception:
+        return 0.0, 0.0
+
+def _riyu_monitor_playback_progress(media_type, tmdb_id, season=0, episode=0, wait_start_sec=25.0, interval_sec=10.0):
+    try:
+        import time as _t
+        player = xbmc.Player()
+        monitor = xbmc.Monitor()
+        deadline = _t.time() + float(wait_start_sec)
+        started = False
+        while not monitor.abortRequested() and _t.time() < deadline:
+            try:
+                if player.isPlaying():
+                    started = True
+                    break
+            except Exception:
+                pass
+            if monitor.waitForAbort(0.5):
+                return
+        if not started:
+            return
+
+        last_curr = 0.0
+        last_total = 0.0
+        last_save = 0.0
+        while not monitor.abortRequested():
+            try:
+                if not player.isPlaying():
+                    break
+                curr = float(player.getTime() or 0.0)
+                total = float(player.getTotalTime() or 0.0)
+                if curr > 0:
+                    last_curr = curr
+                if total > 0:
+                    last_total = total
+                now = _t.time()
+                if curr >= 15.0 and (now - last_save) >= float(interval_sec):
+                    if save_resume_progress(media_type, tmdb_id, curr, total, season=season, episode=episode):
+                        last_save = now
+            except Exception:
+                break
+            if monitor.waitForAbort(1.0):
+                break
+
+        if last_curr >= 15.0:
+            save_resume_progress(media_type, tmdb_id, last_curr, last_total, season=season, episode=episode)
+    except Exception as ex:
+        try:
+            xbmc.log(f"[RyuStream][RESUME_MON_ERR] {ex}", xbmc.LOGWARNING)
+        except Exception:
+            pass
+
 def _watched_ids_from_response(payload, service, media_type):
     ids = set()
     key = 'movies' if media_type == 'movie' else 'shows'
@@ -800,9 +948,10 @@ def rd_api_request(method, endpoint, retry_auth=True, **kwargs):
     return response
 class FullscreenSeasonPickerDialog(xbmcgui.WindowDialog):
     """Show seasons as a horizontally navigable full-screen row of poster cards like Redlight."""
-    def __init__(self, title, backdrop, seasons):
+    def __init__(self, title, backdrop, seasons, watched_seasons=None):
         super().__init__()
         self.seasons = seasons
+        self.watched_seasons = set(watched_seasons or [])
         self.selected_index = -1
         self.cursor_index = 0
         self.viewport_start = 0
@@ -824,7 +973,7 @@ class FullscreenSeasonPickerDialog(xbmcgui.WindowDialog):
         self.visible_slots = min(len(seasons), 5)
         self.card_w = int(190 * self.sx)
         self.card_h = int(350 * self.sy)
-        self.poster_h = int(862 * self.sy)
+        self.poster_h = int(272 * self.sy)
         self.card_gap = int(18 * self.sx)
         self.row_x = int(48 * self.sx)
         self.row_y = int(240 * self.sy)
@@ -842,7 +991,7 @@ class FullscreenSeasonPickerDialog(xbmcgui.WindowDialog):
             bg = xbmcgui.ControlImage(x, self.row_y, self.card_w, self.card_h, white_tex, colorDiffuse='E60B1526')
             self.card_backgrounds.append(bg)
             self.addControl(bg)
-            poster_img = xbmcgui.ControlImage(x + int(6 * self.sx), self.row_y + int(6 * self.sy), self.card_w - int(12 * self.sx), self.poster_h, white_tex, aspectRatio=2)
+            poster_img = xbmcgui.ControlImage(x + int(6 * self.sx), self.row_y + int(6 * self.sy), self.card_w - int(12 * self.sx), self.poster_h, white_tex, aspectRatio=0)
             self.card_posters.append(poster_img)
             self.addControl(poster_img)
             button = xbmcgui.ControlButton(
@@ -968,50 +1117,11 @@ class FullscreenSeasonPickerDialog(xbmcgui.WindowDialog):
         return max(0, min(max_vp, vp))
 
     def _move_selection(self, delta):
-        if not self.streams:
+        total = len(getattr(self, "seasons", []) or [])
+        if total <= 0:
             return
-        current = self.list_control.getSelectedPosition()
-        if current < 0:
-            current = 0
-        target = max(0, min(len(self.streams) - 1, current + delta))
-        prev_vp = int(getattr(self, "viewport_start", 0) or 0)
-        self.viewport_start = self._calc_viewport_4rows(target)
-
-        try:
-            self.setFocus(self.list_control)
-        except Exception:
-            pass
-
-        self.list_control.selectItem(target)
-
-        if self.viewport_start != prev_vp:
-            try:
-                cid = self.list_control.getId()
-                steps = abs(self.viewport_start - prev_vp)
-                direction = "1" if self.viewport_start > prev_vp else "-1"
-                for _ in range(steps):
-                    xbmc.executebuiltin(f"Control.Move({cid},{direction})")
-                self.list_control.selectItem(target)
-            except Exception:
-                pass
-
-        self._update_focus_band()
-        self._update_page_label()
-        xbmc.log(
-            f"[RyuStream] stream navigation delta={delta} target={target} actual={self.list_control.getSelectedPosition()} vp={self.viewport_start} vis={self.visible_rows}",
-            xbmc.LOGINFO,
-        )
-
-    def _update_focus_band(self):
-        actual = self.list_control.getSelectedPosition()
-        index = actual if actual >= 0 else 0
-        vis = max(1, int(getattr(self, "visible_rows", 1) or 1))
-        self.viewport_start = self._calc_viewport_4rows(index)
-        row = max(0, min(vis - 1, index - self.viewport_start))
-        row_y = self.list_y + row * self.row_pitch
-        self.focus_band.setPosition(self.list_x, row_y)
-        self.focus_top.setPosition(self.list_x, row_y)
-        self.focus_bottom.setPosition(self.list_x, row_y + self.item_h - max(3, int(4 * self.sy)))
+        self.cursor_index = max(0, min(total - 1, int(getattr(self, "cursor_index", 0) or 0) + int(delta)))
+        self._render_cards()
 
     def onAction(self, action):
         action_id = action.getId()
@@ -1024,8 +1134,8 @@ class FullscreenSeasonPickerDialog(xbmcgui.WindowDialog):
             self.close()
         elif action_id in (10, 13, 92, 110, 122, 27, 61467, 61448):
             self.close()
-def select_fullscreen_season(title, backdrop, seasons):
-    picker = FullscreenSeasonPickerDialog(title, backdrop, seasons)
+def select_fullscreen_season(title, backdrop, seasons, watched_seasons=None):
+    picker = FullscreenSeasonPickerDialog(title, backdrop, seasons, watched_seasons=watched_seasons)
     picker.doModal()
     selected = picker.selected_index
     del picker
@@ -1074,10 +1184,85 @@ class FullscreenSeasonEpisodePicker(xbmcgui.WindowDialog):
     def choose(self):
         self.doModal()
         return self.selected_index
-def select_fullscreen_row(title, backdrop, rows):
+def riyu_build_watched_sets(tmdb_id, media_type='tv', seasons=None, season_no=None, **kwargs):
+    tid = str(tmdb_id or '').strip()
+    mtype = (media_type or 'tv').strip().lower()
+    watched_seasons = set()
+    watched_episodes = set()
+    if not tid:
+        return watched_seasons, watched_episodes
+
+    is_show_watched = False
+
+    # 1. Local watched_history (schema: media_type, tmdb_id, watched_at)
+    has_ep_rows = False
+    try:
+        import sqlite3
+        conn = sqlite3.connect(DB_PATH, timeout=5)
+        try:
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS watched_episodes ('
+                'tmdb_id TEXT NOT NULL, season_no INTEGER NOT NULL, episode_no INTEGER NOT NULL, '
+                'watched_at INTEGER NOT NULL, PRIMARY KEY (tmdb_id, season_no, episode_no))'
+            )
+            if season_no is not None:
+                ep_rows = conn.execute(
+                    'SELECT episode_no FROM watched_episodes WHERE tmdb_id = ? AND season_no = ?',
+                    (tid.strip(), int(season_no))
+                ).fetchall()
+                if ep_rows:
+                    has_ep_rows = True
+                    for (ep_no,) in ep_rows:
+                        watched_episodes.add(int(ep_no))
+            if not has_ep_rows:
+                for mt in ({mtype, 'show' if mtype == 'tv' else mtype, 'tv' if mtype == 'show' else mtype}):
+                    row = conn.execute(
+                        'SELECT 1 FROM watched_history WHERE tmdb_id = ? AND media_type = ? LIMIT 1',
+                        (tid, mt)
+                    ).fetchone()
+                    if row:
+                        is_show_watched = True
+                        break
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+    # 2. External providers (Trakt / Simkl / MDBList) via get_watched_tmdb_ids
+    try:
+        ext_fn = globals().get('get_watched_tmdb_ids')
+        if callable(ext_fn):
+            for mt in (('shows', 'tv') if mtype in ('tv', 'show') else (mtype,)):
+                try:
+                    ext_ids = ext_fn(mt) or set()
+                except TypeError:
+                    ext_ids = set()
+                if tid in {str(x).strip() for x in ext_ids}:
+                    is_show_watched = True
+                    break
+    except Exception:
+        pass
+
+    if is_show_watched:
+        if seasons:
+            for s in seasons:
+                sn = s.get('season_number')
+                if sn is not None:
+                    watched_seasons.add(int(sn))
+        total_eps = kwargs.get('total_episodes')
+        try:
+            total_eps_int = int(total_eps)
+        except (TypeError, ValueError):
+            total_eps_int = 0
+        if not has_ep_rows and season_no is not None and total_eps_int > 0:
+            watched_episodes.update(range(1, total_eps_int + 1))
+
+    return watched_seasons, watched_episodes
+
+def select_fullscreen_row(title, backdrop, rows, watched_indices=None):
     import re
     title = re.sub(r'[^\x20-\x7E\u0E00-\u0E7F]', '|', str(title))
-    rows = [re.sub(r'[^\x20-\x7E\u0E00-\u0E7F]', '|', str(r)) for r in (rows or [])]
+    _w_idx = set(watched_indices or []); rows = [(re.sub(r'[^\x20-\x7E\u0E00-\u0E7F]', '|', str(r)) + (' | [COLOR FF55E68A][B]WATCHED[/B][/COLOR]' if i in _w_idx else '')) for i, r in enumerate(rows or [])]
     picker = FullscreenSeasonEpisodePicker(title, backdrop, rows)
     picker.doModal()
     selected = picker.selected_index
@@ -1085,10 +1270,19 @@ def select_fullscreen_row(title, backdrop, rows):
     return selected
 def get_imdb_id(tmdb_id, media_type='movie'):
     tmdb_key = get_tmdb_key()
+    if not tmdb_key or not tmdb_id:
+        return ''
+    cache_key = hashlib.md5(f"imdb_id_v1_{media_type}_{tmdb_id}".encode()).hexdigest()
+    cached = get_cache(cache_key)
+    if isinstance(cached, str) and cached:
+        return cached
     url = f"https://" + f"api.themoviedb.org/3/{media_type}/{tmdb_id}/external_ids"
     try:
-        res = SESSION.get(url, params={'api_key': tmdb_key}, timeout=8).json()
-        return res.get('imdb_id', '')
+        res = SESSION.get(url, params={'api_key': tmdb_key}, timeout=5).json()
+        imdb_id = (res.get('imdb_id') or '').strip()
+        if imdb_id:
+            set_cache(cache_key, imdb_id)
+        return imdb_id
     except Exception:
         return ''
 def resolve_debrid_magnet(magnet_uri, provider=None, season=None, episode=None):
@@ -2603,8 +2797,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     season_name = row.get('name') or ('Specials' if season_no == 0 else f'Season {season_no}')
                     episode_count = int(row.get('episode_count') or 0)
                     season_labels.append(f'S{season_no:02d}  |  {season_name}  |  {episode_count} Episodes')
+                _w_seasons, _w_indices = riyu_build_watched_sets(tmdb_id, 'tv', seasons)
                 season_index = select_fullscreen_season(
-                    f'{m_title}  |  | Select Season', picker_backdrop, seasons)
+                    f'{m_title}  |  | Select Season', picker_backdrop, seasons, watched_seasons=_w_seasons)
                 if season_index < 0:
                     return
                 season = int(seasons[season_index].get('season_number') or 0)
@@ -2629,9 +2824,13 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         detail_parts.append(f'{int(runtime)} min')
                     suffix = f"  |  {'  |  '.join(detail_parts)}" if detail_parts else ''
                     episode_labels.append(f'S{season:02d}E{episode_no:02d}  |  {episode_title}{suffix}')
+                _tmdb_for_ep = locals().get('tmdb_id') or locals().get('tid') or ''
+                _, _w_eps = riyu_build_watched_sets(_tmdb_for_ep, 'tv', season_no=season, total_episodes=len(episodes))
+                _w_indices = [i for i, ep in enumerate(episodes) if int(ep.get('episode_number') or 0) in _w_eps]
                 episode_index = select_fullscreen_row(
                     f'{m_title} | S{season:02d}',
-                    picker_backdrop, episode_labels)
+                    picker_backdrop, episode_labels,
+                    watched_indices=_w_indices)
                 if episode_index < 0:
                     return
                 episode = int(episodes[episode_index].get('episode_number') or 1)
@@ -2642,9 +2841,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         scrape_dialog = ScrapeBackdropDialog(m_title, backdrop)
         scrape_dialog.update_status('Searching Internal Scrapers (Torrentio / Comet / Torz)...', '4K / 1080p / 720p')
         scrape_dialog.show()
-        xbmc.sleep(250)
+        xbmc.sleep(50)
         result = {'streams': [], 'errors': [], 'cache_summary': None, 'phase': 'scrape'}
         def scrape(run_internal=True, run_external=False):
+            global threading
             try:
                 imdb_id = get_imdb_id(tmdb_id, m_type)
                 if not imdb_id: raise RuntimeError('No IMDb ID')
@@ -2678,7 +2878,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             except Exception: result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
         w = threading.Thread(target=scrape, args=(True, False), daemon=True); w.start()
         _w_deadline = time.monotonic() + 45.0
+        _mon = xbmc.Monitor()
         while w.is_alive():
+            if _mon.abortRequested(): break
             if time.monotonic() >= _w_deadline:
                 scrape_dialog.update_status('Scraper timeout reached, finishing...', 'Using collected results')
                 break
@@ -2757,6 +2959,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         _ask_s = int(selected_stream.get('_season', season) or 0) if m_type == 'tv' else 0
         _ask_e = int(selected_stream.get('_episode', episode) or 0) if m_type == 'tv' else 0
         resume_start_sec = _ask_resume_start_seconds(m_type, tmdb_id, title=m_title, season=_ask_s, episode=_ask_e)
+        _ryu_wait_resume_popup_closed()
         play_li = xbmcgui.ListItem(label=m_title, path=stream_url)
         set_video_info(play_li, m_title)
         sub_provider = ADDON.getSetting('subtitle_provider')
@@ -2785,10 +2988,11 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     subtitle_paths = _ryu_prepare_subtitles(subtitle_paths, _target_lang)
                     play_li.setSubtitles(subtitle_paths)
                     sub_names = ', '.join([os.path.basename(p) for p in subtitle_paths[:2]])
-                    xbmcgui.Dialog().notification('RyuStream', f'ryustream subtitle ({_ryu_submaker_lang_code()}) load', xbmcgui.NOTIFICATION_INFO, 3500)
-                    xbmc.log(f'[RyuStream] attached {len(subtitle_paths)} SubMaker subtitle(s)', xbmc.LOGINFO)
+                    _src_lbl = 'OpenSubtitles' if sub_provider == '1' else ('SubMaker' if sub_provider == '0' else 'OpenSubtitles+SubMaker')
+                    xbmcgui.Dialog().notification('RyuStream', f'{_src_lbl} subtitle ({_ryu_submaker_lang_code()}) load', xbmcgui.NOTIFICATION_INFO, 3500)
+                    xbmc.log(f'[RyuStream] attached {len(subtitle_paths)} {_src_lbl} subtitle(s)', xbmc.LOGINFO)
             except Exception as exc:
-                xbmc.log(f'[RyuStream] Could not attach SubMaker subtitles: {exc}', xbmc.LOGWARNING)
+                xbmc.log(f'[RyuStream] Could not attach subtitles: {exc}', xbmc.LOGWARNING)
         try:
             _logo_url = fetch_tmdb_clearlogo(m_type, tmdb_id)
             _poster_url = ''
@@ -2861,11 +3065,139 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             video_playlist.add(stream_url, play_li)
             if m_type == 'tv' and ADDON.getSetting('scrape_next_episode_prompt') != 'false':
                 ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
+            try:
+
+                _tid_watch = str(tmdb_id or '').strip()
+                if _tid_watch:
+                    def _riyu_watch_worker(tid_val, _s_watch=0, _e_watch=0):
+                        try:
+                            _mon = xbmc.Monitor()
+                            _pl = xbmc.Player()
+                            _seen = False
+                            _dur = 0.0
+                            _pos = 0.0
+                            for _ in range(15):
+                                if _mon.abortRequested(): return
+                                if _pl.isPlayingVideo():
+                                    _seen = True
+                                    break
+                                _mon.waitForAbort(1.0)
+                            if not _seen: return
+                            while not _mon.abortRequested():
+                                if not _pl.isPlayingVideo(): break
+                                try:
+                                    _p, _d = _riyu_safe_player_times(_pl)
+                                    if _d > 0: _dur = _d
+                                    if _p > 0: _pos = _p
+                                except Exception:
+                                    pass
+                                _mon.waitForAbort(2.0)
+                            if _dur <= 0 or (_pos / _dur) >= 0.80:
+                                if str(tid_val or "").strip():
+                                    _sq = __import__("sqlite3"); _os = __import__("os"); _tm = __import__("time")
+                                    _dbp = _os.path.join(xbmcvfs.translatePath('special://userdata/addon_data/plugin.video.ryustream'), 'ryustream_cache.db')
+                                    _conn = _sq.connect(_dbp, timeout=15)
+                                    try:
+                                        _now_ts = int(_tm.time())
+                                        _tid_s = str(tid_val).strip()
+                                        _conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', ('tv', _tid_s, _now_ts))
+                                        _conn.execute(
+                                            'CREATE TABLE IF NOT EXISTS watched_episodes ('
+                                            'tmdb_id TEXT NOT NULL, season_no INTEGER NOT NULL, episode_no INTEGER NOT NULL, '
+                                            'watched_at INTEGER NOT NULL, PRIMARY KEY (tmdb_id, season_no, episode_no))'
+                                        )
+                                        _conn.execute(
+                                            'REPLACE INTO watched_episodes (tmdb_id, season_no, episode_no, watched_at) VALUES (?, ?, ?, ?)',
+                                            (_tid_s, int(_s_watch), int(_e_watch), _now_ts)
+                                        )
+                                        _conn.commit()
+                                        try:
+                                            if '_riyu_scrobble_worker' in globals():
+                                                _tid_w2988 = str(_tid_s).strip()
+                                                if _tid_w2988:
+                                                    _mt_w2988 = 'tv' if str('tv').lower() in ('tv', 'episode', 'show') else 'movie'
+                                                    _ts_w2988 = int(_now_ts or 0)
+                                                    __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_mt_w2988, _tid_w2988, 0, 0, _ts_w2988), daemon=True).start()
+                                        except Exception as _e_w2988:
+                                            try:
+                                                xbmc.log('[RyuStream] scrobble_spawn_err_w2988: %s' % _e_w2988, xbmc.LOGWARNING)
+                                            except Exception:
+                                                pass
+                                    finally:
+                                        _conn.close()
+                        except Exception:
+                            pass
+                    _s_watch = int(season or 0)
+                    _e_watch = int(episode or 0)
+                    threading.Thread(target=_riyu_watch_worker, args=(_tid_watch, _s_watch, _e_watch), daemon=True).start()
+            except Exception:
+                pass
                 ADDON.setSetting('next_episode_track_season', str(season))
                 ADDON.setSetting('next_episode_track_episode', str(episode))
                 ADDON.setSetting('next_episode_track_title', m_title)
                 ADDON.setSetting('next_episode_track_path', stream_url)
                 ADDON.setSetting('next_episode_prompted_path', '')
+            try:
+                _mon = xbmc.Monitor()
+                _pl = xbmc.Player()
+                _seen_play = False
+                _dur = 0.0
+                _pos = 0.0
+                while not _mon.abortRequested():
+                    if _pl.isPlayingVideo():
+                        _seen_play = True
+                        try:
+                            _p, _d = _riyu_safe_player_times(_pl)
+                            if _d > 0:
+                                _dur = _d
+                            if _p > 0:
+                                _pos = _p
+                        except Exception:
+                            pass
+                    elif _seen_play:
+                        break
+                    _mon.waitForAbort(1.0)
+                if _seen_play and (_dur <= 0 or (_pos / _dur) >= 0.80):
+                    _tid_tv = str(locals().get("tmdb_id") or locals().get("tid") or globals().get("tmdb_id") or globals().get("tid") or "").strip()
+                    if _tid_tv:
+                        _sq = __import__("sqlite3"); _os = __import__("os"); _tm = __import__("time")
+                        _dbp = _os.path.join(xbmcvfs.translatePath('special://userdata/addon_data/plugin.video.ryustream'), 'ryustream_cache.db')
+                        _conn = _sq.connect(_dbp, timeout=15)
+                        try:
+                            _now_ts = int(_tm.time())
+                            _mt_tv = str(locals().get('media_type') or globals().get('media_type') or '').strip().lower()
+                            _s_tv = int(locals().get('season') or globals().get('season') or 0)
+                            _e_tv = int(locals().get('episode') or globals().get('episode') or 0)
+                            if _s_tv <= 0 or _e_tv <= 0:
+                                for _k_s, _k_e in (('last_played_season', 'last_played_episode'), ('watched_track_season', 'watched_track_episode'), ('next_episode_track_season', 'next_episode_track_episode')):
+                                    try:
+                                        _ts_v = int(ADDON.getSetting(_k_s) or 0)
+                                        _te_v = int(ADDON.getSetting(_k_e) or 0)
+                                        if _ts_v > 0 and _te_v > 0:
+                                            _s_tv, _e_tv = _ts_v, _te_v
+                                            break
+                                    except Exception:
+                                        pass
+                            _is_tv = _riyu_is_tv_session(_mt_tv, _s_tv, _e_tv, locals(), globals())
+                            if not _is_tv:
+                                _conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', ('movie', _tid_tv, _now_ts))
+                                _conn.execute('CREATE TABLE IF NOT EXISTS watched_movies (tmdb_id TEXT PRIMARY KEY, watched_at INTEGER NOT NULL)')
+                                _conn.execute('REPLACE INTO watched_movies (tmdb_id, watched_at) VALUES (?, ?)', (_tid_tv, _now_ts))
+                                _sc_mt = 'movie'
+                            else:
+                                _conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', ('tv', _tid_tv, _now_ts))
+                                _conn.execute('CREATE TABLE IF NOT EXISTS watched_episodes (tmdb_id TEXT NOT NULL, season_no INTEGER NOT NULL, episode_no INTEGER NOT NULL, watched_at INTEGER NOT NULL, PRIMARY KEY (tmdb_id, season_no, episode_no))')
+                                _conn.execute('REPLACE INTO watched_episodes (tmdb_id, season_no, episode_no, watched_at) VALUES (?, ?, ?, ?)', (_tid_tv, _s_tv, _e_tv, _now_ts))
+                                _sc_mt = 'tv'
+                            _conn.commit()
+                        finally:
+                            _conn.close()
+                        try:
+                            __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_sc_mt, _tid_tv, _s_tv, _e_tv, _now_ts), daemon=True).start()
+                        except Exception:
+                                xbmc.log(f'[RyuStream] scrobble_spawn_err: {__import__("traceback").format_exc()}', xbmc.LOGWARNING)
+            except Exception:
+                pass
             else:
                 ADDON.setSetting('next_episode_track_tmdb_id', '')
                 ADDON.setSetting('next_episode_track_path', '')
@@ -2875,13 +3207,14 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             self.close()
         xbmc.sleep(150)
         if not queue_after_current:
+            xbmc.log(f'[RyuStream] TV_PLAY_2972 q={queue_after_current} size={video_playlist.size()}', xbmc.LOGINFO)
             xbmc.Player().play(video_playlist)
             if resume_start_sec > 0:
                 for _ in range(45):
                     xbmc.sleep(300)
                     if xbmc.Player().isPlayingVideo():
                         try:
-                            if float(xbmc.Player().getTime() or 0) >= 0.4:
+                            if _riyu_safe_player_times()[0] >= 0.4:
                                 xbmc.Player().seekTime(float(resume_start_sec))
                                 break
                         except Exception:
@@ -2900,11 +3233,304 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         break
         elif m_type == 'tv':
             ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
+            try:
+
+                _tid_watch = str(tmdb_id or '').strip()
+                if _tid_watch:
+                    def _riyu_watch_worker(tid_val, _s_watch=0, _e_watch=0):
+                        try:
+                            _mon = xbmc.Monitor()
+                            _pl = xbmc.Player()
+                            _seen = False
+                            _dur = 0.0
+                            _pos = 0.0
+                            for _ in range(15):
+                                if _mon.abortRequested(): return
+                                if _pl.isPlayingVideo():
+                                    _seen = True
+                                    break
+                                _mon.waitForAbort(1.0)
+                            if not _seen: return
+                            while not _mon.abortRequested():
+                                if not _pl.isPlayingVideo(): break
+                                try:
+                                    _p, _d = _riyu_safe_player_times(_pl)
+                                    if _d > 0: _dur = _d
+                                    if _p > 0: _pos = _p
+                                except Exception:
+                                    pass
+                                _mon.waitForAbort(2.0)
+                            if _dur <= 0 or (_pos / _dur) >= 0.80:
+                                if str(tid_val or "").strip():
+                                    _sq = __import__("sqlite3"); _os = __import__("os"); _tm = __import__("time")
+                                    _dbp = _os.path.join(xbmcvfs.translatePath('special://userdata/addon_data/plugin.video.ryustream'), 'ryustream_cache.db')
+                                    _conn = _sq.connect(_dbp, timeout=15)
+                                    try:
+                                        _now_ts = int(_tm.time())
+                                        _tid_s = str(tid_val).strip()
+                                        _s_num = int(_s_watch or 0)
+                                        _e_num = int(_e_watch or 0)
+                                        _mt_watch = 'tv' if (_s_num > 0 or _e_num > 0) else 'movie'
+                                        if _mt_watch == 'movie' or (_mt_watch != 'tv' and _s_num <= 0 and _e_num <= 0):
+                                            _conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', ('movie', _tid_s, _now_ts))
+                                            _conn.execute('CREATE TABLE IF NOT EXISTS watched_movies (tmdb_id TEXT PRIMARY KEY, watched_at INTEGER NOT NULL)')
+                                            _conn.execute('REPLACE INTO watched_movies (tmdb_id, watched_at) VALUES (?, ?)', (_tid_s, _now_ts))
+                                        else:
+                                            _conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', ('tv', _tid_s, _now_ts))
+                                            _conn.execute('CREATE TABLE IF NOT EXISTS watched_episodes (tmdb_id TEXT NOT NULL, season_no INTEGER NOT NULL, episode_no INTEGER NOT NULL, watched_at INTEGER NOT NULL, PRIMARY KEY (tmdb_id, season_no, episode_no))')
+                                            _conn.execute('REPLACE INTO watched_episodes (tmdb_id, season_no, episode_no, watched_at) VALUES (?, ?, ?, ?)', (_tid_s, _s_num, _e_num, _now_ts))
+                                        _conn.commit()
+                                    finally:
+                                        _conn.close()
+                                    try:
+                                        _sc_mt_57 = 'movie' if _mt_watch == 'movie' else 'tv'
+                                        _sc_s_57 = 0 if _sc_mt_57 == 'movie' else int(locals().get('_s_num') or season or 0)
+                                        _sc_e_57 = 0 if _sc_mt_57 == 'movie' else int(locals().get('_e_num') or episode or 0)
+                                        __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_sc_mt_57, _tid_s, _sc_s_57, _sc_e_57, _now_ts), daemon=True).start()
+                                    except Exception:
+                                            xbmc.log(f'[RyuStream] scrobble_spawn_err: {__import__("traceback").format_exc()}', xbmc.LOGWARNING)
+                        except Exception:
+                            pass
+                    try:
+                        _s_watch = int(season or 0)
+                        _e_watch = int(episode or 0)
+                    except Exception:
+                        _s_watch, _e_watch = 0, 0
+                    threading.Thread(target=_riyu_watch_worker, args=(_tid_watch, _s_watch, _e_watch), daemon=True).start()
+            except Exception:
+                pass
             ADDON.setSetting('next_episode_track_season', str(season))
             ADDON.setSetting('next_episode_track_episode', str(episode))
             ADDON.setSetting('next_episode_track_title', m_title)
             ADDON.setSetting('next_episode_track_path', stream_url)
             ADDON.setSetting('next_episode_prompted_path', '')
+            try:
+                _mon = xbmc.Monitor()
+                _pl = xbmc.Player()
+                _seen_play = False
+                _dur = 0.0
+                _pos = 0.0
+                while not _mon.abortRequested():
+                    if _pl.isPlayingVideo():
+                        _seen_play = True
+                        try:
+                            _p, _d = _riyu_safe_player_times(_pl)
+                            if _d > 0:
+                                _dur = _d
+                            if _p > 0:
+                                _pos = _p
+                        except Exception:
+                            pass
+                    elif _seen_play:
+                        break
+                    _mon.waitForAbort(1.0)
+                if _seen_play and (_dur <= 0 or (_pos / _dur) >= 0.80):
+                    _tid_tv = str(locals().get("tmdb_id") or locals().get("tid") or globals().get("tmdb_id") or globals().get("tid") or "").strip()
+                    if _tid_tv:
+                        _sq = __import__("sqlite3"); _os = __import__("os"); _tm = __import__("time")
+                        _now_ts = int(_tm.time())
+                        _mt_tv = str(locals().get('media_type') or globals().get('media_type') or '').strip().lower()
+                        _s_tv = int(locals().get('season') or globals().get('season') or 0)
+                        _e_tv = int(locals().get('episode') or globals().get('episode') or 0)
+                        _is_tv = _riyu_is_tv_session(_mt_tv, _s_tv, _e_tv, locals(), globals())
+                        _sc_mt = 'tv' if _is_tv else 'movie'
+                        _dbp = _os.path.join(xbmcvfs.translatePath('special://userdata/addon_data/plugin.video.ryustream'), 'ryustream_cache.db')
+                        _conn = _sq.connect(_dbp, timeout=15)
+                        try:
+                            _conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', (_sc_mt, _tid_tv, _now_ts))
+                            if not _is_tv:
+                                _conn.execute('CREATE TABLE IF NOT EXISTS watched_movies (tmdb_id TEXT PRIMARY KEY, watched_at INTEGER NOT NULL)')
+                                _conn.execute('REPLACE INTO watched_movies (tmdb_id, watched_at) VALUES (?, ?)', (_tid_tv, _now_ts))
+                            else:
+                                _conn.execute('CREATE TABLE IF NOT EXISTS watched_episodes (tmdb_id TEXT NOT NULL, season_no INTEGER NOT NULL, episode_no INTEGER NOT NULL, watched_at INTEGER NOT NULL, PRIMARY KEY (tmdb_id, season_no, episode_no))')
+                                _conn.execute('REPLACE INTO watched_episodes (tmdb_id, season_no, episode_no, watched_at) VALUES (?, ?, ?, ?)', (_tid_tv, _s_tv, _e_tv, _now_ts))
+                            _conn.commit()
+                        finally:
+                            _conn.close()
+                        try:
+                            __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_sc_mt, _tid_tv, _s_tv, _e_tv, _now_ts), daemon=True).start()
+                        except Exception:
+                                xbmc.log(f'[RyuStream] scrobble_spawn_err: {__import__("traceback").format_exc()}', xbmc.LOGWARNING)
+            except Exception:
+                pass
+    
+# === RIYU_SCROBBLE_HELPER_V1 ===
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+import json
+
+def riyu_is_tv_session(media_type, season_val, episode_val, locals_map=None, globals_map=None):
+    loc, glb = locals_map or {}, globals_map or {}
+    mt = str(media_type or "").strip().lower()
+    if mt in ("tv", "show", "episode", "series", "tvshow"): return True
+    if mt in ("movie", "movies"): return False
+    for k in ("tvshowtitle", "show_title", "season_no", "episode_no"):
+        if loc.get(k) not in (None, "", 0, "0") or glb.get(k) not in (None, "", 0, "0"): return True
+    try:
+        return int(season_val or 0) > 0 or int(episode_val or 0) > 0
+    except Exception:
+        return False
+
+def riyu_post(url, payload, headers, timeout=8):
+    req = Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    try:
+        with urlopen(req, timeout=timeout) as r:
+            return 200 <= int(getattr(r, "status", 200)) < 300
+    except HTTPError as e:
+        return int(getattr(e, "code", 0)) in (400, 401, 403, 404)
+    except (URLError, Exception):
+        return False
+
+def riyu_build_req(prov, mt, tid, s_no, e_no, ts, get_set):
+    tv = int(tid) if str(tid).isdigit() else str(tid)
+    if prov == "trakt":
+        tok, cid = get_set(["trakt_token", "trakt_access_token"]), get_set(["trakt_client_id", "trakt_api_key"])
+        if not (tok and cid): return None
+        iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+        body = {"movies": [{"ids": {"tmdb": tv}, "watched_at": iso}]} if mt == "movie" else {"shows": [{"ids": {"tmdb": tv}, "seasons": [{"number": s_no, "episodes": [{"number": e_no, "watched_at": iso}]}]}]}
+        return ("https://api.trakt.tv/sync/history", body, {"Content-Type": "application/json", "Authorization": f"Bearer {tok}", "trakt-api-version": "2", "trakt-api-key": cid, "User-Agent": "RyuStream-Kodi"})
+    if prov == "simkl":
+        tok = get_set(["simkl_token", "simkl_access_token"])
+        cid = get_set(["simkl_client_id", "simkl_api_key"])
+        if not cid:
+            try:
+                cid = str(globals().get("SIMKL_CLIENT_ID") or "").strip()
+            except Exception:
+                cid = ""
+        if not (tok and cid): return None
+        sql = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts))
+        body = {"movies": [{"ids": {"tmdb": str(tid)}, "watched_at": sql}]} if mt == "movie" else {"shows": [{"ids": {"tmdb": str(tid)}, "episodes": [{"season": s_no, "episode": e_no}]}]}
+        return (f"https://api.simkl.com/sync/history?client_id={cid}", body, {"Content-Type": "application/json", "Authorization": f"Bearer {tok}", "User-Agent": "RyuStream-Kodi"})
+    if prov == "mdblist":
+        tok = get_set(["mdblist_token", "mdblist_api_key"])
+        if not tok: return None
+        body = {"movies": [{"ids": {"tmdb": tv}}]} if mt == "movie" else {"shows": [{"ids": {"tmdb": tv}, "seasons": [{"number": s_no, "episodes": [{"number": e_no}]}]}]}
+        return (f"https://api.mdblist.com/sync/watched?apikey={tok}", body, {"Content-Type": "application/json", "User-Agent": "RyuStream-Kodi"})
+    return None
+
+def _riyu_is_tv_session(media_type, season_val, episode_val, locals_map=None, globals_map=None):
+    return riyu_is_tv_session(media_type, season_val, episode_val, locals_map, globals_map)
+
+def _riyu_scrobble_worker(media_type, tmdb_id, season_no=0, episode_no=0, watched_at=None):
+    import os, sqlite3, time
+    try:
+        pass
+        tid = str(tmdb_id or "").strip()
+        if not tid: return
+        mt = "tv" if str(media_type or "").strip().lower() == "tv" else "movie"
+        ts, s_no, e_no = int(watched_at or time.time()), int(season_no or 0), int(episode_no or 0)
+        try:
+            import threading as _th_sg
+            global _RYU_SCROBBLE_LAST_TV, _RYU_SCROBBLE_LOCK
+            if '_RYU_SCROBBLE_LOCK' not in globals():
+                _RYU_SCROBBLE_LOCK = _th_sg.Lock()
+            if '_RYU_SCROBBLE_LAST_TV' not in globals():
+                _RYU_SCROBBLE_LAST_TV = {}
+            _now_sg = time.time()
+            with _RYU_SCROBBLE_LOCK:
+                if mt == 'tv':
+                    _RYU_SCROBBLE_LAST_TV[tid] = _now_sg
+                elif mt == 'movie' and (_now_sg - _RYU_SCROBBLE_LAST_TV.get(tid, 0.0)) < 10.0:
+                    return
+        except Exception:
+            pass
+        def get_set(keys):
+            for k in keys:
+                try:
+                    v = ADDON.getSetting(k)
+                    if v and str(v).strip(): return str(v).strip()
+                except Exception: pass
+            return ""
+        try:
+            _base_dir = xbmc.translatePath("special://userdata/addon_data/plugin.video.ryustream") if hasattr(xbmc, "translatePath") else xbmcvfs.translatePath("special://userdata/addon_data/plugin.video.ryustream")
+        except Exception:
+            _base_dir = xbmcvfs.translatePath("special://userdata/addon_data/plugin.video.ryustream")
+        dbp = os.path.join(_base_dir, "ryustream_cache.db")
+        try:
+            xbmc.log("[RyuStream] scrobble_worker start mt=%s tid=%s s=%s e=%s db=%s" % (mt, tid, s_no, e_no, dbp), xbmc.LOGINFO)
+        except Exception:
+            pass
+        conn = sqlite3.connect(dbp, timeout=15)
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS scrobble_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT, media_type TEXT, tmdb_id TEXT, season_no INTEGER DEFAULT 0, episode_no INTEGER DEFAULT 0, watched_at INTEGER, attempts INTEGER DEFAULT 0, created_at INTEGER)")
+            queued = conn.execute("SELECT id, provider, media_type, tmdb_id, season_no, episode_no, watched_at, attempts FROM scrobble_queue WHERE attempts < 5 ORDER BY id ASC LIMIT 10").fetchall()
+            conn.commit()
+        finally:
+            conn.close()
+        _sc_lock = getattr(globals(), "_RIYU_SC_LOCK", None)
+        if _sc_lock is None:
+            _sc_lock = __import__("threading").Lock()
+            globals()["_RIYU_SC_LOCK"] = _sc_lock
+        _sc_seen = globals().get("_RIYU_SC_SEEN")
+        if _sc_seen is None:
+            _sc_seen = {}
+            globals()["_RIYU_SC_SEEN"] = _sc_seen
+        _sc_key = (mt, str(tid), int(s_no or 0), int(e_no or 0))
+        _sc_now = time.time()
+        with _sc_lock:
+            _prev = _sc_seen.get(_sc_key, 0.0)
+            if _sc_now - _prev < 20.0:
+                xbmc.log("[RyuStream] scrobble_dedup_skip key=%s dt=%.1fs" % (_sc_key, _sc_now - _prev), xbmc.LOGINFO)
+                return
+            _sc_seen[_sc_key] = _sc_now
+        done, bump, failed, skipped = [], [], [], []
+        for qid, prov, qmt, qtid, qs, qe, qts, qatt in queued:
+            spec = riyu_build_req(prov, qmt, qtid, int(qs or 0), int(qe or 0), int(qts or ts), get_set)
+            if not spec:
+                skipped.append(prov)
+                continue
+            try:
+                ok = bool(riyu_post(*spec))
+            except Exception as _pe:
+                ok = False
+                xbmc.log("[RyuStream] scrobble_post_err prov=%s qid=%s err=%s" % (prov, qid, _pe), xbmc.LOGWARNING)
+            if ok:
+                done.append(qid)
+            else:
+                bump.append((int(qatt or 0) + 1, qid))
+        for prov in ("trakt", "simkl", "mdblist"):
+            spec = riyu_build_req(prov, mt, tid, s_no, e_no, ts, get_set)
+            if not spec:
+                skipped.append(prov)
+                continue
+            try:
+                ok = bool(riyu_post(*spec))
+            except Exception as _pe:
+                ok = False
+                xbmc.log("[RyuStream] scrobble_post_err prov=%s mt=%s tid=%s err=%s" % (prov, mt, tid, _pe), xbmc.LOGWARNING)
+            if not ok:
+                failed.append(prov)
+        conn = sqlite3.connect(dbp, timeout=15)
+        try:
+            for qid in done:
+                conn.execute("DELETE FROM scrobble_queue WHERE id = ?", (qid,))
+            for na, qid in bump:
+                conn.execute("UPDATE scrobble_queue SET attempts = ? WHERE id = ?", (na, qid))
+            now_ts = int(time.time())
+            enqueued = 0
+            for prov in failed:
+                exists = conn.execute(
+                    "SELECT 1 FROM scrobble_queue WHERE provider=? AND media_type=? AND tmdb_id=? AND season_no=? AND episode_no=? AND attempts < 5 LIMIT 1",
+                    (prov, mt, tid, s_no, e_no),
+                ).fetchone()
+                if not exists:
+                    conn.execute(
+                        "INSERT INTO scrobble_queue (provider, media_type, tmdb_id, season_no, episode_no, watched_at, attempts, created_at) VALUES (?,?,?,?,?,?,1,?)",
+                        (prov, mt, tid, s_no, e_no, ts, now_ts),
+                    )
+                    enqueued += 1
+            conn.commit()
+        finally:
+            conn.close()
+        xbmc.log("[RyuStream] scrobble_summary mt=%s tid=%s done=%d bump=%d failed=%s enq=%d skip=%s" % (mt, tid, len(done), len(bump), failed, enqueued, sorted(set(skipped))), xbmc.LOGINFO)
+    except Exception as e:
+        try:
+            xbmc.log("[RyuStream] scrobble_worker err: %s" % e, xbmc.LOGWARNING)
+        except Exception:
+            pass
+# === END RIYU_SCROBBLE_HELPER_V1 ===
+
     def select_quality_filter(self):
         options = (
             'All (4K / 1080p / 720p)',
@@ -3447,6 +4073,12 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 watched = str(tid) in watched_ids.get(mt, set())
                 if watched:
                     li.setProperty('is_watched', 'true')
+                    try:
+                        _lbl = li.getLabel() or str(title)[:145]
+                        if '✓' not in _lbl:
+                            li.setLabel('✓ ' + _lbl)
+                    except Exception:
+                        pass
                 set_video_info(li, title, int(year) if year.isdigit() else 0, float(rating), plot, watched=watched)
                 return li
             def build_episode_card(entry):
@@ -3481,7 +4113,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 li.setProperty('year', year)
                 li.setProperty('subtitle', f'S{season_no:02d}E{episode_no:02d}  |  TMDb {rating:.1f}')
                 li.setProperty('plot', plot)
-                li.setArt({'poster': poster, 'thumb': still, 'icon': poster, 'fanart': fanart})
+                li.setArt({'poster': poster, 'thumb': poster, 'icon': poster, 'fanart': fanart})
                 set_video_info(li, label, int(year) if year.isdigit() else 0, rating, plot)
                 return li
             with ThreadPoolExecutor(max_workers=6) as ex:
@@ -4067,12 +4699,30 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)',
                              (media_type, str(tmdb_id), int(time.time())))
                 conn.commit()
+                try:
+                    if '_riyu_scrobble_worker' in globals():
+                        _tid_w4487 = str(tid_s if 'tid_s' in locals() else tmdb_id).strip()
+                        if _tid_w4487:
+                            _mt_w4487 = 'tv' if str(media_type).lower() in ('tv', 'episode', 'show') else 'movie'
+                            _ts_w4487 = int(now_ts if 'now_ts' in locals() else int(time.time()) or 0)
+                            __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_mt_w4487, _tid_w4487, 0, 0, _ts_w4487), daemon=True).start()
+                except Exception as _e_w4487:
+                    try:
+                        xbmc.log('[RyuStream] scrobble_spawn_err_w4487: %s' % _e_w4487, xbmc.LOGWARNING)
+                    except Exception:
+                        pass
                 conn.close()
         else:
             init_db()
             with DB_LOCK:
                 conn = sqlite3.connect(DB_PATH, timeout=15)
                 conn.execute('DELETE FROM watched_history WHERE media_type=? AND tmdb_id=?', (media_type, str(tmdb_id)))
+                if media_type == 'movie' and str(tmdb_id).strip():
+                    if watched:
+                        conn.execute('CREATE TABLE IF NOT EXISTS watched_movies (tmdb_id TEXT PRIMARY KEY, watched_at INTEGER NOT NULL)')
+                        conn.execute('REPLACE INTO watched_movies (tmdb_id, watched_at) VALUES (?, ?)', (str(tmdb_id).strip(), int(time.time())))
+                    else:
+                        conn.execute('DELETE FROM watched_movies WHERE tmdb_id=?', (str(tmdb_id).strip(),))
                 conn.commit()
                 conn.close()
         xbmcgui.Dialog().notification(service.upper(), f'{"Marked watched" if watched else "Marked unwatched"}: {title}', xbmcgui.NOTIFICATION_INFO, 2500)
@@ -4184,14 +4834,32 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             init_db()
             with DB_LOCK:
                 conn = sqlite3.connect(DB_PATH, timeout=15)
-                if action == 'watched':
-                    conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)',
-                                 (media_type, str(tmdb_id), int(time.time())))
-                else:
-                    conn.execute('DELETE FROM watched_history WHERE media_type=? AND tmdb_id=?',
-                                 (media_type, str(tmdb_id)))
-                conn.commit()
-                conn.close()
+                try:
+                    now_ts = int(time.time())
+                    tid_s = str(tmdb_id).strip()
+                    if action == 'watched':
+                        conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)',
+                                     (media_type, tid_s, now_ts))
+                        if media_type == 'movie' and tid_s:
+                            conn.execute('CREATE TABLE IF NOT EXISTS watched_movies (tmdb_id TEXT PRIMARY KEY, watched_at INTEGER NOT NULL)')
+                            conn.execute('REPLACE INTO watched_movies (tmdb_id, watched_at) VALUES (?, ?)', (tid_s, now_ts))
+                    else:
+                        conn.execute('DELETE FROM watched_history WHERE media_type=? AND tmdb_id=?',
+                                     (media_type, tid_s))
+                        if media_type == 'movie' and tid_s:
+                            conn.execute('DELETE FROM watched_movies WHERE tmdb_id=?', (tid_s,))
+                    conn.commit()
+                    try:
+                        if '_riyu_scrobble_worker' in globals() and tid_s:
+                            _mt_7166 = 'tv' if str(media_type).lower() in ('tv', 'episode', 'show') else 'movie'
+                            __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_mt_7166, tid_s, 0, 0, now_ts), daemon=True).start()
+                    except Exception as _e_7166:
+                        try:
+                            xbmc.log('[RyuStream] scrobble_spawn_err_7166: %s' % _e_7166, xbmc.LOGWARNING)
+                        except Exception:
+                            pass
+                finally:
+                    conn.close()
             item.setProperty('is_watched', 'true' if action == 'watched' else 'false')
             item.setInfo('video', {'playcount': 1 if action == 'watched' else 0})
             xbmcgui.Dialog().notification('RyuStream', 'Watched status updated', xbmcgui.NOTIFICATION_INFO, 2000)
@@ -4963,8 +5631,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     season_name = row.get('name') or ('Specials' if season_no == 0 else f'Season {season_no}')
                     episode_count = int(row.get('episode_count') or 0)
                     season_labels.append(f'S{season_no:02d}  |  {season_name}  |  {episode_count} Episodes')
+                _w_seasons, _w_indices = riyu_build_watched_sets(tmdb_id, 'tv', seasons)
                 season_index = select_fullscreen_season(
-                    f'{m_title}  |  | Select Season', picker_backdrop, seasons)
+                    f'{m_title}  |  | Select Season', picker_backdrop, seasons, watched_seasons=_w_seasons)
                 if season_index < 0:
                     return
                 season = int(seasons[season_index].get('season_number') or 0)
@@ -4989,9 +5658,13 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         detail_parts.append(f'{int(runtime)} min')
                     suffix = f"  |  {'  |  '.join(detail_parts)}" if detail_parts else ''
                     episode_labels.append(f'S{season:02d}E{episode_no:02d}  |  {episode_title}{suffix}')
+                _tmdb_for_ep = locals().get('tmdb_id') or locals().get('tid') or ''
+                _, _w_eps = riyu_build_watched_sets(_tmdb_for_ep, 'tv', season_no=season, total_episodes=len(episodes))
+                _w_indices = [i for i, ep in enumerate(episodes) if int(ep.get('episode_number') or 0) in _w_eps]
                 episode_index = select_fullscreen_row(
                     f'{m_title} | S{season:02d}',
-                    picker_backdrop, episode_labels)
+                    picker_backdrop, episode_labels,
+                    watched_indices=_w_indices)
                 if episode_index < 0:
                     return
                 episode = int(episodes[episode_index].get('episode_number') or 1)
@@ -5002,9 +5675,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         scrape_dialog = ScrapeBackdropDialog(m_title, backdrop)
         scrape_dialog.update_status('Searching Internal Scrapers (Torrentio / Comet / Torz)...', '4K / 1080p / 720p')
         scrape_dialog.show()
-        xbmc.sleep(250)
+        xbmc.sleep(50)
         result = {'streams': [], 'errors': [], 'cache_summary': None, 'phase': 'scrape'}
         def scrape(run_internal=True, run_external=False):
+            global threading
             try:
                 imdb_id = get_imdb_id(tmdb_id, m_type)
                 if not imdb_id: raise RuntimeError('No IMDb ID')
@@ -5038,7 +5712,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             except Exception: result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
         w = threading.Thread(target=scrape, args=(True, False), daemon=True); w.start()
         _w_deadline = time.monotonic() + 45.0
+        _mon = xbmc.Monitor()
         while w.is_alive():
+            if _mon.abortRequested(): break
             if time.monotonic() >= _w_deadline:
                 scrape_dialog.update_status('Scraper timeout reached, finishing...', 'Using collected results')
                 break
@@ -5117,6 +5793,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         _ask_s = int(selected_stream.get('_season', season) or 0) if m_type == 'tv' else 0
         _ask_e = int(selected_stream.get('_episode', episode) or 0) if m_type == 'tv' else 0
         resume_start_sec = _ask_resume_start_seconds(m_type, tmdb_id, title=m_title, season=_ask_s, episode=_ask_e)
+        _ryu_wait_resume_popup_closed()
         play_li = xbmcgui.ListItem(label=m_title, path=stream_url)
         set_video_info(play_li, m_title)
         sub_provider = ADDON.getSetting('subtitle_provider')
@@ -5133,20 +5810,48 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 selected_episode = int(selected_stream.get('_episode', episode))
                 rel_name = selected_stream.get('name') or selected_stream.get('label') or m_title
                 subtitle_paths = []
+                _sub_tasks = []
                 if sub_provider in ('1', '2') and has_os:
-                    subtitle_paths.extend(get_opensubtitles_com(m_type, subtitle_imdb_id, selected_season, selected_episode, rel_name))
+                    _sub_tasks.append(('os', lambda: get_opensubtitles_com(m_type, subtitle_imdb_id, selected_season, selected_episode, rel_name)))
                 if sub_provider in ('0', '2') and manifest_url:
-                    subtitle_paths.extend(get_submaker_subtitles(
-                        manifest_url, m_type, subtitle_imdb_id, selected_season, selected_episode,
-                        rel_name, stream_size, hash_match.group(1) if hash_match else ''
-                    ))
-                if subtitle_paths:
-                    play_li.setSubtitles(subtitle_paths)
-                    sub_names = ', '.join([os.path.basename(p) for p in subtitle_paths[:2]])
-                    xbmcgui.Dialog().notification('RyuStream', f'ryustream subtitle ({_ryu_submaker_lang_code()}) load', xbmcgui.NOTIFICATION_INFO, 3500)
-                    xbmc.log(f'[RyuStream] attached {len(subtitle_paths)} SubMaker subtitle(s)', xbmc.LOGINFO)
+                    _sub_tasks.append(('sm', lambda: get_submaker_subtitles(manifest_url, m_type, subtitle_imdb_id, selected_season, selected_episode, rel_name, stream_size, hash_match.group(1) if hash_match else '')))
+                if _sub_tasks:
+                    if m_type != 'movie' and len(_sub_tasks) > 1:
+                        from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _FutureTimeout
+                        _ex = ThreadPoolExecutor(max_workers=2)
+                        _futs = [_ex.submit(fn) for _, fn in _sub_tasks]
+                        try:
+                            for _f in as_completed(_futs, timeout=3.5):
+                                try:
+                                    _res = _f.result(timeout=0.1)
+                                    if _res:
+                                        subtitle_paths.extend(_res)
+                                except Exception:
+                                    pass
+                        except _FutureTimeout:
+                            pass
+                        finally:
+                            for _f in _futs:
+                                _f.cancel()
+                            _ex.shutdown(wait=False)
+                    else:
+                        for _, fn in _sub_tasks:
+                            subtitle_paths.extend(fn())
+                    subtitle_paths = list(dict.fromkeys([x for x in subtitle_paths if x]))
+                    try:
+                        subtitle_paths = (globals().get('_ryu_filter_sub_paths') or _ryu_filter_sub_paths)(subtitle_paths, fallback_eng=True)
+                    except Exception as _f_exc:
+                        xbmc.log(f'[RyuStream] _ryu_filter_sub_paths failed in play block: {_f_exc}', xbmc.LOGWARNING)
+                    _sub_label = 'OpenSubtitles' if sub_provider == '1' else ('SubMaker' if sub_provider == '0' else 'OpenSubtitles+SubMaker')
+                    if subtitle_paths:
+                        play_li.setSubtitles(subtitle_paths)
+                        sub_names = ', '.join([os.path.basename(p) for p in subtitle_paths[:2]])
+                        xbmcgui.Dialog().notification('RyuStream', f'{_sub_label} subtitle ({_ryu_submaker_lang_code()}) load', xbmcgui.NOTIFICATION_INFO, 3500)
+                        xbmc.log(f'[RyuStream] attached {len(subtitle_paths)} {_sub_label} subtitle(s): {sub_names}', xbmc.LOGINFO)
+                    else:
+                        xbmc.log(f'[RyuStream] no matching {_sub_label} subtitle(s) to attach', xbmc.LOGINFO)
             except Exception as exc:
-                xbmc.log(f'[RyuStream] Could not attach SubMaker subtitles: {exc}', xbmc.LOGWARNING)
+                xbmc.log(f'[RyuStream] Could not attach subtitles: {exc}', xbmc.LOGWARNING)
         try:
             _logo_url = fetch_tmdb_clearlogo(m_type, tmdb_id)
             _poster_url = ''
@@ -5219,27 +5924,120 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             video_playlist.add(stream_url, play_li)
             if m_type == 'tv' and ADDON.getSetting('scrape_next_episode_prompt') != 'false':
                 ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
+            try:
+
+                _tid_watch = str(tmdb_id or '').strip()
+                if _tid_watch:
+                    def _riyu_watch_worker(tid_val, _s_watch=0, _e_watch=0):
+                        try:
+                            _mon = xbmc.Monitor()
+                            _pl = xbmc.Player()
+                            _seen = False
+                            _dur = 0.0
+                            _pos = 0.0
+                            for _ in range(15):
+                                if xbmc.Monitor().abortRequested(): return
+                                if _pl.isPlayingVideo():
+                                    _seen = True
+                                    break
+                                xbmc.Monitor().waitForAbort(1.0)
+                            if not _seen: return
+                            while not xbmc.Monitor().abortRequested():
+                                if not _pl.isPlayingVideo(): break
+                                try:
+                                    _p, _d = _riyu_safe_player_times(_pl)
+                                    if _d > 0: _dur = _d
+                                    if _p > 0: _pos = _p
+                                except Exception:
+                                    pass
+                                xbmc.Monitor().waitForAbort(2.0)
+                            if _dur <= 0 or (_pos / _dur) >= 0.80:
+                                if str(tid_val or "").strip():
+                                    _sq = __import__("sqlite3"); _os = __import__("os"); _tm = __import__("time")
+                                    _dbp = _os.path.join(xbmcvfs.translatePath('special://userdata/addon_data/plugin.video.ryustream'), 'ryustream_cache.db')
+                                    _conn = _sq.connect(_dbp, timeout=15)
+                                    try:
+                                        _now_ts = int(_tm.time())
+                                        _tid_s = str(tid_val).strip()
+                                        _s_num = int(_s_watch or 0)
+                                        _e_num = int(_e_watch or 0)
+                                        _mt_watch = 'tv' if (_s_num > 0 or _e_num > 0) else 'movie'
+                                        if _mt_watch == 'movie' or (_mt_watch != 'tv' and _s_num <= 0 and _e_num <= 0):
+                                            _conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', ('movie', _tid_s, _now_ts))
+                                            _conn.execute('CREATE TABLE IF NOT EXISTS watched_movies (tmdb_id TEXT PRIMARY KEY, watched_at INTEGER NOT NULL)')
+                                            _conn.execute('REPLACE INTO watched_movies (tmdb_id, watched_at) VALUES (?, ?)', (_tid_s, _now_ts))
+                                        else:
+                                            _conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', ('tv', _tid_s, _now_ts))
+                                            _conn.execute('CREATE TABLE IF NOT EXISTS watched_episodes (tmdb_id TEXT NOT NULL, season_no INTEGER NOT NULL, episode_no INTEGER NOT NULL, watched_at INTEGER NOT NULL, PRIMARY KEY (tmdb_id, season_no, episode_no))')
+                                            _conn.execute('REPLACE INTO watched_episodes (tmdb_id, season_no, episode_no, watched_at) VALUES (?, ?, ?, ?)', (_tid_s, _s_num, _e_num, _now_ts))
+                                        _conn.commit()
+                                        try:
+                                            if '_riyu_scrobble_worker' in globals():
+                                                _tid_w5737 = str(_tid_s).strip()
+                                                if _tid_w5737:
+                                                    _mt_w5737 = 'tv' if str('tv').lower() in ('tv', 'episode', 'show') else 'movie'
+                                                    _ts_w5737 = int(_now_ts or 0)
+                                                    __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_mt_w5737, _tid_w5737, 0, 0, _ts_w5737), daemon=True).start()
+                                        except Exception as _e_w5737:
+                                            try:
+                                                xbmc.log('[RyuStream] scrobble_spawn_err_w5737: %s' % _e_w5737, xbmc.LOGWARNING)
+                                            except Exception:
+                                                pass
+                                        # try:  # empty try block disabled
+# [disabled dup movie spawn]                                             if '_riyu_scrobble_worker' in globals():
+# [disabled dup movie spawn]                                                 _tid_w5733 = str(_tid_s).strip()
+# [disabled dup movie spawn]                                                 if _tid_w5733:
+# [disabled dup movie spawn]                                                     _mt_w5733 = 'tv' if str('movie').lower() in ('tv', 'episode', 'show') else 'movie'
+# [disabled dup movie spawn]                                                     _ts_w5733 = int(_now_ts or 0)
+# [disabled dup movie spawn]                                                     __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_mt_w5733, _tid_w5733, 0, 0, _ts_w5733), daemon=True).start()
+# [disabled dup movie spawn]                                         except Exception as _e_w5733:
+# [disabled dup movie spawn]                                             try:
+# [disabled dup movie spawn]                                                 xbmc.log('[RyuStream] scrobble_spawn_err_w5733: %s' % _e_w5733, xbmc.LOGWARNING)
+# [disabled dup movie spawn]                                             except Exception:
+# [disabled dup movie spawn]                                                 pass
+                                    finally:
+                                        _conn.close()
+                        except Exception:
+                            pass
+                    try:
+                        _s_watch = int(season or 0)
+                        _e_watch = int(episode or 0)
+                    except Exception:
+                        _s_watch, _e_watch = 0, 0
+                    threading.Thread(target=_riyu_watch_worker, args=(_tid_watch, _s_watch, _e_watch), daemon=True).start()
+            except Exception:
+                pass
                 ADDON.setSetting('next_episode_track_season', str(season))
                 ADDON.setSetting('next_episode_track_episode', str(episode))
                 ADDON.setSetting('next_episode_track_title', m_title)
                 ADDON.setSetting('next_episode_track_path', stream_url)
                 ADDON.setSetting('next_episode_prompted_path', '')
-            else:
-                ADDON.setSetting('next_episode_track_tmdb_id', '')
-                ADDON.setSetting('next_episode_track_path', '')
+            pass  # unblocked Player().play; watched_history handled by _riyu_watch_worker
+            try:
+                _mon_mt = str(locals().get('m_type') or 'tv')
+                _mon_tid = locals().get('tmdb_id') or locals().get('_tid_watch') or ''
+                _mon_s = int(locals().get('_ask_s') or locals().get('_s_watch') or 0)
+                _mon_e = int(locals().get('_ask_e') or locals().get('_e_watch') or 0)
+                if _mon_tid:
+                    threading.Thread(target=_riyu_monitor_playback_progress, args=(_mon_mt, _mon_tid, _mon_s, _mon_e), daemon=True).start()
+            except Exception:
+                pass
+            ADDON.setSetting('next_episode_track_tmdb_id', '')
+            ADDON.setSetting('next_episode_track_path', '')
         # Keep the selected episode in Kodi's video playlist so a scraped next
         # episode can be queued and start automatically when this one ends.
         if not queue_after_current:
             self.close()
         xbmc.sleep(150)
         if not queue_after_current:
+            xbmc.log(f'[RyuStream] TV_PLAY q={queue_after_current} size={video_playlist.size()} url_ok={bool(stream_url)}', xbmc.LOGINFO)
             xbmc.Player().play(video_playlist)
             if resume_start_sec > 0:
                 for _ in range(45):
                     xbmc.sleep(300)
                     if xbmc.Player().isPlayingVideo():
                         try:
-                            if float(xbmc.Player().getTime() or 0) >= 0.4:
+                            if _riyu_safe_player_times()[0] >= 0.4:
                                 xbmc.Player().seekTime(float(resume_start_sec))
                                 break
                         except Exception:
@@ -5258,11 +6056,105 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         break
         elif m_type == 'tv':
             ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
+            try:
+
+                _tid_watch = str(tmdb_id or '').strip()
+                if _tid_watch:
+                    def _riyu_watch_worker(tid_val, _s_watch=0, _e_watch=0):
+                        try:
+                            _mon = xbmc.Monitor()
+                            _pl = xbmc.Player()
+                            _seen = False
+                            _dur = 0.0
+                            _pos = 0.0
+                            for _ in range(15):
+                                if _mon.abortRequested(): return
+                                if _pl.isPlayingVideo():
+                                    _seen = True
+                                    break
+                                _mon.waitForAbort(1.0)
+                            if not _seen: return
+                            while not _mon.abortRequested():
+                                if not _pl.isPlayingVideo(): break
+                                try:
+                                    _p, _d = _riyu_safe_player_times(_pl)
+                                    if _d > 0: _dur = _d
+                                    if _p > 0: _pos = _p
+                                except Exception:
+                                    pass
+                                _mon.waitForAbort(2.0)
+                            if _dur <= 0 or (_pos / _dur) >= 0.80:
+                                if str(tid_val or "").strip():
+                                    _sq = __import__("sqlite3"); _os = __import__("os"); _tm = __import__("time")
+                                    _dbp = _os.path.join(xbmcvfs.translatePath('special://userdata/addon_data/plugin.video.ryustream'), 'ryustream_cache.db')
+                                    _conn = _sq.connect(_dbp)
+                                    try:
+                                        _conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', ('tv', str(tid_val).strip(), int(_tm.time())))
+                                        _conn.commit()
+                                        try:
+                                            if '_riyu_scrobble_worker' in globals():
+                                                _tid_w5827 = str(tid_val).strip()
+                                                if _tid_w5827:
+                                                    _mt_w5827 = 'tv' if str('tv').lower() in ('tv', 'episode', 'show') else 'movie'
+                                                    _ts_w5827 = int(int(time.time()) or 0)
+                                                    __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_mt_w5827, _tid_w5827, 0, 0, _ts_w5827), daemon=True).start()
+                                        except Exception as _e_w5827:
+                                            try:
+                                                xbmc.log('[RyuStream] scrobble_spawn_err_w5827: %s' % _e_w5827, xbmc.LOGWARNING)
+                                            except Exception:
+                                                pass
+                                    finally:
+                                        _conn.close()
+                        except Exception:
+                            pass
+                    threading.Thread(target=_riyu_watch_worker, args=(_tid_watch,), daemon=True).start()
+            except Exception:
+                pass
             ADDON.setSetting('next_episode_track_season', str(season))
             ADDON.setSetting('next_episode_track_episode', str(episode))
             ADDON.setSetting('next_episode_track_title', m_title)
             ADDON.setSetting('next_episode_track_path', stream_url)
             ADDON.setSetting('next_episode_prompted_path', '')
+            try:
+                _mon = xbmc.Monitor()
+                _pl = xbmc.Player()
+                _seen_play = False
+                _dur = 0.0
+                _pos = 0.0
+                while not _mon.abortRequested():
+                    if _pl.isPlayingVideo():
+                        _seen_play = True
+                        try:
+                            _p, _d = _riyu_safe_player_times(_pl)
+                            if _d > 0:
+                                _dur = _d
+                            if _p > 0:
+                                _pos = _p
+                        except Exception:
+                            pass
+                    elif _seen_play:
+                        break
+                    _mon.waitForAbort(1.0)
+                if _seen_play and (_dur <= 0 or (_pos / _dur) >= 0.80):
+                    _tid_tv = str(locals().get("tmdb_id") or locals().get("tid") or globals().get("tmdb_id") or globals().get("tid") or "").strip()
+                    if _tid_tv:
+                        _sq = __import__("sqlite3"); _os = __import__("os"); _tm = __import__("time")
+                        _dbp = _os.path.join(xbmcvfs.translatePath('special://userdata/addon_data/plugin.video.ryustream'), 'ryustream_cache.db')
+                        _now_ts = int(_tm.time())
+                        _s_tv = int(locals().get('season') or globals().get('season') or 0)
+                        _e_tv = int(locals().get('episode') or globals().get('episode') or 0)
+                        _conn = _sq.connect(_dbp, timeout=15)
+                        try:
+                            _conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', ('tv', _tid_tv, _now_ts))
+                            _conn.commit()
+                        finally:
+                            _conn.close()
+                        try:
+                            __import__('threading').Thread(target=_riyu_scrobble_worker, args=('tv', _tid_tv, _s_tv, _e_tv, _now_ts), daemon=True).start()
+                        except Exception:
+                                xbmc.log(f'[RyuStream] scrobble_spawn_err: {__import__("traceback").format_exc()}', xbmc.LOGWARNING)
+            except Exception:
+                pass
     def select_quality_filter(self):
         options = (
             'All (4K / 1080p / 720p)',
@@ -5805,6 +6697,12 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 watched = str(tid) in watched_ids.get(mt, set())
                 if watched:
                     li.setProperty('is_watched', 'true')
+                    try:
+                        _lbl = li.getLabel() or str(title)[:145]
+                        if '✓' not in _lbl:
+                            li.setLabel('✓ ' + _lbl)
+                    except Exception:
+                        pass
                 set_video_info(li, title, int(year) if year.isdigit() else 0, float(rating), plot, watched=watched)
                 return li
             def build_episode_card(entry):
@@ -6425,6 +7323,18 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)',
                              (media_type, str(tmdb_id), int(time.time())))
                 conn.commit()
+                try:
+                    if '_riyu_scrobble_worker' in globals():
+                        _tid_w7041 = str(tid_s if 'tid_s' in locals() else tmdb_id).strip()
+                        if _tid_w7041:
+                            _mt_w7041 = 'tv' if str(media_type).lower() in ('tv', 'episode', 'show') else 'movie'
+                            _ts_w7041 = int(now_ts if 'now_ts' in locals() else int(time.time()) or 0)
+                            __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_mt_w7041, _tid_w7041, 0, 0, _ts_w7041), daemon=True).start()
+                except Exception as _e_w7041:
+                    try:
+                        xbmc.log('[RyuStream] scrobble_spawn_err_w7041: %s' % _e_w7041, xbmc.LOGWARNING)
+                    except Exception:
+                        pass
                 conn.close()
         else:
             init_db()
@@ -6542,14 +7452,32 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             init_db()
             with DB_LOCK:
                 conn = sqlite3.connect(DB_PATH, timeout=15)
-                if action == 'watched':
-                    conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)',
-                                 (media_type, str(tmdb_id), int(time.time())))
-                else:
-                    conn.execute('DELETE FROM watched_history WHERE media_type=? AND tmdb_id=?',
-                                 (media_type, str(tmdb_id)))
-                conn.commit()
-                conn.close()
+                try:
+                    now_ts = int(time.time())
+                    tid_s = str(tmdb_id).strip()
+                    if action == 'watched':
+                        conn.execute('REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)',
+                                     (media_type, tid_s, now_ts))
+                        if media_type == 'movie' and tid_s:
+                            conn.execute('CREATE TABLE IF NOT EXISTS watched_movies (tmdb_id TEXT PRIMARY KEY, watched_at INTEGER NOT NULL)')
+                            conn.execute('REPLACE INTO watched_movies (tmdb_id, watched_at) VALUES (?, ?)', (tid_s, now_ts))
+                    else:
+                        conn.execute('DELETE FROM watched_history WHERE media_type=? AND tmdb_id=?',
+                                     (media_type, tid_s))
+                        if media_type == 'movie' and tid_s:
+                            conn.execute('DELETE FROM watched_movies WHERE tmdb_id=?', (tid_s,))
+                    conn.commit()
+                    try:
+                        if '_riyu_scrobble_worker' in globals() and tid_s:
+                            _mt_7166 = 'tv' if str(media_type).lower() in ('tv', 'episode', 'show') else 'movie'
+                            __import__('threading').Thread(target=_riyu_scrobble_worker, args=(_mt_7166, tid_s, 0, 0, now_ts), daemon=True).start()
+                    except Exception as _e_7166:
+                        try:
+                            xbmc.log('[RyuStream] scrobble_spawn_err_7166: %s' % _e_7166, xbmc.LOGWARNING)
+                        except Exception:
+                            pass
+                finally:
+                    conn.close()
             item.setProperty('is_watched', 'true' if action == 'watched' else 'false')
             item.setInfo('video', {'playcount': 1 if action == 'watched' else 0})
             xbmcgui.Dialog().notification('RyuStream', 'Watched status updated', xbmcgui.NOTIFICATION_INFO, 2000)
@@ -7227,8 +8155,37 @@ def router():
     win = RyuHomeWindow('ryu_home.xml', ADDON_PATH, 'Default', '1080i')
     win.doModal()
     del win
-if __name__ == '__main__':
-    router()
+def _ryu_filter_sub_paths(sub_paths, target_lang=None, fallback_eng=False):
+    if not sub_paths:
+        return []
+    lang = (target_lang or _ryu_target_sub_lang() or 'th').strip().lower()
+    alias_map = {
+        'th': ('th', 'tha', 'thai'),
+        'en': ('en', 'eng', 'english'),
+        'ja': ('ja', 'jpn', 'japanese'),
+        'ko': ('ko', 'kor', 'korean'),
+        'zh': ('zh', 'chi', 'zho', 'chinese'),
+        'pt': ('pt', 'por', 'portuguese'),
+    }
+    aliases = alias_map.get(lang, (lang,))
+    tokens = tuple(f'_{a}.' for a in aliases) + tuple(f'_{a}_' for a in aliases)
+    matched = [
+        x for x in sub_paths
+        if any(tok in os.path.basename(str(x)).lower() for tok in tokens)
+    ]
+    if matched:
+        return matched
+    if fallback_eng and lang != 'en':
+        en_tokens = ('_en.', '_eng.', '_english.', '_en_', '_eng_', '_english_')
+        en_matched = [
+            x for x in sub_paths
+            if any(tok in os.path.basename(str(x)).lower() for tok in en_tokens)
+        ]
+        if en_matched:
+            xbmc.log(f'[RyuStream] No subtitles matched target_lang={lang}; using English fallback ({len(en_matched)} file(s)).', xbmc.LOGINFO)
+            return en_matched
+    xbmc.log(f'[RyuStream] No subtitles matched target_lang={lang} (scanned {len(sub_paths)} file(s)); returning empty list.', xbmc.LOGINFO)
+    return []
 
 
 def _ryu_target_sub_lang():
@@ -7288,3 +8245,10 @@ def _ryu_prepare_subtitles(sub_paths, target_lang=None):
         scored.append((rank, idx, out_path))
     scored.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in scored]
+
+
+if __name__ == '__main__':
+    router()
+
+
+
