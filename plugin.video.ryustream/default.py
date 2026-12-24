@@ -3406,7 +3406,11 @@ def riyu_build_req(prov, mt, tid, s_no, e_no, ts, get_set):
         tok = get_set(["mdblist_token", "mdblist_api_key"])
         if not tok: return None
         body = {"movies": [{"ids": {"tmdb": tv}}]} if mt == "movie" else {"shows": [{"ids": {"tmdb": tv}, "seasons": [{"number": s_no, "episodes": [{"number": e_no}]}]}]}
-        return (f"https://api.mdblist.com/sync/watched?apikey={tok}", body, {"Content-Type": "application/json", "User-Agent": "RyuStream-Kodi"})
+        headers = {"Content-Type": "application/json", "User-Agent": "RyuStream-Kodi"}
+        if len(tok) > 40 or "." in tok:
+            headers["Authorization"] = f"Bearer {tok}"
+            return ("https://api.mdblist.com/sync/watched", body, headers)
+        return (f"https://api.mdblist.com/sync/watched?apikey={tok}", body, headers)
     return None
 
 def _riyu_is_tv_session(media_type, season_val, episode_val, locals_map=None, globals_map=None):
