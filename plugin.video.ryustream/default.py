@@ -3378,14 +3378,21 @@ def riyu_post(url, payload, headers, timeout=8):
         with urlopen(req, timeout=timeout) as r:
             return 200 <= int(getattr(r, "status", 200)) < 300
     except HTTPError as e:
-        return int(getattr(e, "code", 0)) in (400, 401, 403, 404)
+        return False
     except (URLError, Exception):
         return False
 
 def riyu_build_req(prov, mt, tid, s_no, e_no, ts, get_set):
     tv = int(tid) if str(tid).isdigit() else str(tid)
     if prov == "trakt":
-        tok, cid = get_set(["trakt_token", "trakt_access_token"]), get_set(["trakt_client_id", "trakt_api_key"])
+        tok = get_set(["trakt_token", "trakt_access_token"])
+        cid = get_set(["trakt_client_id", "trakt_api_key"])
+        if not cid:
+            try:
+                fn = globals().get("get_trakt_client_id")
+                cid = str(fn() if callable(fn) else (globals().get("TRAKT_CLIENT_ID") or "")).strip()
+            except Exception:
+                cid = ""
         if not (tok and cid): return None
         iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
         body = {"movies": [{"ids": {"tmdb": tv}, "watched_at": iso}]} if mt == "movie" else {"shows": [{"ids": {"tmdb": tv}, "seasons": [{"number": s_no, "episodes": [{"number": e_no, "watched_at": iso}]}]}]}
@@ -3410,7 +3417,21 @@ def riyu_build_req(prov, mt, tid, s_no, e_no, ts, get_set):
         if len(tok) > 40 or "." in tok:
             headers["Authorization"] = f"Bearer {tok}"
             return ("https://api.mdblist.com/sync/watched", body, headers)
-        return (f"https://api.mdblist.com/sync/watched?apikey={tok}", body, headers)
+    if prov == "wetrakr":
+        tok = get_set(["wetrakr_token", "wetrakr_access_token"])
+        if not tok: return None
+        cid = get_set(["wetrakr_client_id", "wetrakr_api_key"])
+        if not cid:
+            try:
+                cid = str(globals().get("WETRAKR_CLIENT_ID") or "").strip()
+            except Exception:
+                cid = ""
+        iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+        body = {"movies": [{"ids": {"tmdb": tv}, "watched_at": iso}]} if mt == "movie" else {"shows": [{"ids": {"tmdb": tv}, "seasons": [{"number": s_no, "episodes": [{"number": e_no, "watched_at": iso}]}]}]}
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {tok}", "wetrakr-api-version": "1", "User-Agent": "RyuStream"}
+        if cid:
+            headers["wetrakr-api-key"] = cid
+        return ("https://api.wetrakr.com/sync/history", body, headers)
     return None
 
 def _riyu_is_tv_session(media_type, season_val, episode_val, locals_map=None, globals_map=None):
@@ -3493,7 +3514,7 @@ def _riyu_scrobble_worker(media_type, tmdb_id, season_no=0, episode_no=0, watche
                 done.append(qid)
             else:
                 bump.append((int(qatt or 0) + 1, qid))
-        for prov in ("trakt", "simkl", "mdblist"):
+        for prov in ("trakt", "simkl", "mdblist", "wetrakr"):
             spec = riyu_build_req(prov, mt, tid, s_no, e_no, ts, get_set)
             if not spec:
                 skipped.append(prov)
