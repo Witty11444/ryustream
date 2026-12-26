@@ -255,7 +255,7 @@ def get_opensubtitles_com(media_type, imdb_id, season=1, episode=1, release_name
     lang_mode = ADDON.getSetting('submaker_lang')
 
     if api_key and username and password:
-        base_url = 'https://' + 'https://opensubtitles.com'
+        base_url = 'https://api.opensubtitles.com/api/v1'
         headers = {
             'Api-Key': api_key,
             'Content-Type': 'application/json',
@@ -527,9 +527,14 @@ def get_resume_progress(media_type, tmdb_id, season=0, episode=0):
         pass
     return None
 
+# --- RYU_IS_WATCHED_UI_GATE ---
+def _ryu_set_is_watched_ui(item, val):
+    item.setProperty('is_watched', 'false')
+# --- END RYU_IS_WATCHED_UI_GATE ---
+
 def format_status_label(base_label, watched=False, resume_info=None, media_type='movie'):
     text = str(base_label or '')
-    show_check = ADDON.getSetting('show_watched_checkmark') != 'false'
+    show_check = False
     show_ring = ADDON.getSetting('show_progress_ring') != 'false'
     resume_ok = is_resume_enabled(media_type)
     pct = int(round(float(resume_info.get('percent', 0)))) if (resume_ok and isinstance(resume_info, dict)) else 0
@@ -546,12 +551,67 @@ def format_status_label(base_label, watched=False, resume_info=None, media_type=
         return text
     return f'{text} ' + ' '.join(suffixes)
 
-def apply_listitem_status(li, base_label, tmdb_id, media_type='movie', season=0, episode=0, synced_ids=None, year=0, rating=0.0, plot=''):
-    watched = is_item_watched(tmdb_id, media_type, synced_ids)
-    resume_info = get_resume_progress(media_type, tmdb_id, season=season, episode=episode) if not watched else None
-    display_label = format_status_label(base_label, watched=watched, resume_info=resume_info, media_type=media_type)
+def _ryu_parse_aired_date(raw_aired):
+    if not raw_aired:
+        return None
+    s = str(raw_aired).strip()[:10]
+    try:
+        from datetime import date
+        return date.fromisoformat(s)
+    except Exception:
+        return None
+
+def _ryu_unaired_tag(raw_val):
+    if not raw_val:
+        return False, ''
+    s = str(raw_val).strip()
+    m_ymd = re.search(r'\b(\d{4}-\d{2}-\d{2})\b', s)
+    if m_ymd:
+        ymd = m_ymd.group(1)
+        return _ryu_is_unaired(ymd), ymd
+    m_yr = re.search(r'\b(20\d{2}|19\d{2})\b', s)
+    if m_yr:
+        yr = int(m_yr.group(1))
+        try:
+            from datetime import date
+            cur_y = date.today().year
+        except Exception:
+            cur_y = 2026
+        return (yr > cur_y), str(yr)
+    return False, ''
+
+def _ryu_is_unaired(raw_aired):
+    d = _ryu_parse_aired_date(raw_aired)
+    if not d:
+        return False
+    try:
+        from datetime import date
+        return d > date.today()
+    except Exception:
+        return False
+
+def apply_listitem_status(li, base_label, tmdb_id, media_type='movie', season=0, episode=0, synced_ids=None, year=0, rating=0.0, plot='', **kwargs):
+    aired = (kwargs.get('aired') or kwargs.get('premiered') or kwargs.get('first_aired') or '').strip()[:10]
+    votes = kwargs.get('votes', 0)
+    show_air_date = kwargs.get('show_air_date', True)
+    unaired = _ryu_is_unaired(aired) if media_type in ('episode', 'tv') else False
+
+    watched = False if unaired else is_item_watched(tmdb_id, media_type, synced_ids)
+    resume_info = None if unaired else (get_resume_progress(media_type, tmdb_id, season=season, episode=episode) if not watched else None)
+
+    label_src = base_label
+    if media_type == 'episode' and show_air_date and aired and f'[{aired}]' not in str(label_src):
+        label_src = f'[{aired}] {label_src}'
+
+    display_label = format_status_label(label_src, watched=watched, resume_info=resume_info, media_type=media_type)
+    if unaired:
+        display_label = f'[COLOR red][I]{display_label}[/I][/COLOR]'
+
     li.setLabel(display_label)
-    li.setProperty('status_badge', 'WATCHED' if (watched and ADDON.getSetting('show_watched_checkmark') != 'false') else (f"{int(round(float(resume_info.get('percent', 0))))}%" if resume_info else ''))
+    li.setProperty('status_badge', '' if unaired else ('WATCHED' if (watched and False) else (f"{int(round(float(resume_info.get('percent', 0))))}%" if resume_info else '')))
+    if unaired:
+        li.setProperty('is_unaired', 'true')
+        _ryu_set_is_watched_ui(li, 'true' if (watched and False) else 'false')
     set_video_info(
         li,
         display_label,
@@ -561,6 +621,10 @@ def apply_listitem_status(li, base_label, tmdb_id, media_type='movie', season=0,
         watched=watched,
         resume_info=resume_info,
         media_type=media_type,
+        aired=aired,
+        season=season,
+        episode=episode,
+        votes=votes,
     )
     return watched, resume_info
 
@@ -779,31 +843,67 @@ def get_watched_tmdb_ids(media_type, force_refresh=False):
             xbmc.log(f'[RyuStream] {service} watched sync failed ({media_type}): {exc}', xbmc.LOGWARNING)
     return watched
 def set_video_info(li, title, year=0, rating=0.0, plot='', watched=False, resume_info=None, media_type=None, **kwargs):
-    if watched:
-        li.setProperty('is_watched', 'true')
+    aired = (kwargs.get('aired') or kwargs.get('premiered') or kwargs.get('first_aired') or '').strip()[:10]
+    votes = kwargs.get('votes', 0)
+    season = kwargs.get('season', 0)
+    episode = kwargs.get('episode', 0)
+    unaired = _ryu_is_unaired(aired) if media_type in ('episode', 'tv') else False
+    eff_watched = False if unaired else bool(watched)
+
+    if eff_watched:
+        _ryu_set_is_watched_ui(li, 'true')
+    try:
+        li.setContentLookup(False)
+    except Exception:
+        pass
     try:
         tag = li.getVideoInfoTag()
         tag.setTitle(title)
         if year:
             tag.setYear(int(year))
+        if aired:
+            tag.setFirstAired(aired)
+            if not year:
+                try:
+                    tag.setYear(int(aired[:4]))
+                except Exception:
+                    pass
+        if media_type == 'episode':
+            if season:
+                tag.setSeason(int(season))
+            if episode:
+                tag.setEpisode(int(episode))
         if rating:
             tag.setRating(float(rating))
+        if votes:
+            try:
+                tag.setVotes(int(votes))
+            except Exception:
+                pass
         if plot:
             tag.setPlot(plot)
-        if watched:
-            tag.setPlaycount(1)
+        tag.setPlaycount(1 if eff_watched else 0)
         return
     except Exception:
         pass
     info = {'title': title}
     if year:
         info['year'] = int(year)
+    if aired:
+        info['premiered'] = aired
+        info['aired'] = aired
+    if media_type == 'episode':
+        if season:
+            info['season'] = int(season)
+        if episode:
+            info['episode'] = int(episode)
     if rating:
         info['rating'] = float(rating)
+    if votes:
+        info['votes'] = int(votes)
     if plot:
         info['plot'] = plot
-    if watched:
-        info['playcount'] = 1
+    info['playcount'] = 1 if eff_watched else 0
     li.setInfo('video', info)
 def fetch_tmdb(endpoint, extra_params=None):
     tmdb_key = get_tmdb_key()
@@ -1140,6 +1240,15 @@ def select_fullscreen_season(title, backdrop, seasons, watched_seasons=None):
     selected = picker.selected_index
     del picker
     return selected
+def _ryu_clean_ep_text(s):
+    s = s or ''
+    s = re.sub(r'\[COLOR[^\]]*\]|\[/COLOR\]|\[(?:/?[BIU])\]', '', s, flags=re.I)
+    s = re.sub(r'\s*\|\s*WATCHED\b', '', s, flags=re.I)
+    s = re.sub(r'(?<!\[)\bWATCHED\b(?!\])', '', s, flags=re.I)
+    s = re.sub(r'\s*\(\d{4}-\d{2}-\d{2}\)', '', s)
+    s = re.sub(r'\s{2,}', ' ', s).strip(' |')
+    return s
+
 class FullscreenSeasonEpisodePicker(xbmcgui.WindowDialog):
     def __init__(self, title, backdrop, episodes, season_no=1, *args, **kwargs):
         super().__init__()
@@ -1148,27 +1257,102 @@ class FullscreenSeasonEpisodePicker(xbmcgui.WindowDialog):
         self.screen_w = xbmcgui.getScreenWidth()
         self.screen_h = xbmcgui.getScreenHeight()
         self.sx, self.sy = self.screen_w / 1920.0, self.screen_h / 1080.0
+        self.season_no = season_no
+        self.tmdb_id = kwargs.get('tmdb_id')
+        self.watched_episodes = kwargs.get('watched_episodes') or set()
         white_tex = os.path.join(ADDON_PATH, 'resources', 'skins', 'Default', 'media', 'white.png')
         self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, self.screen_h, backdrop or white_tex))
         self.addControl(xbmcgui.ControlImage(0, 0, self.screen_w, self.screen_h, white_tex, colorDiffuse='E607111E'))
         self.addControl(xbmcgui.ControlLabel(int(48 * self.sx), int(28 * self.sy), self.screen_w - int(96 * self.sx), int(50 * self.sy), f'[B]{title}[/B]', font='font14', textColor='FFFFFFFF'))
         self.addControl(xbmcgui.ControlLabel(int(48 * self.sx), int(84 * self.sy), self.screen_w - int(96 * self.sx), int(34 * self.sy), 'UP / DOWN browse episodes   |   ENTER select & scrape   |   BACK cancel', font='font12', textColor='FF10E6BC'))
-        self.list_control = xbmcgui.ControlList(int(48 * self.sx), int(140 * self.sy), self.screen_w - int(96 * self.sx), int(840 * self.sy), 'font13', 'FFB0BEC5', '', white_tex, 'FF000000', int(110 * self.sx), int(62 * self.sy), int(16 * self.sx), int(18 * self.sy), int(76 * self.sy), int(8 * self.sy), 0)
+        self.list_control = xbmcgui.ControlList(
+            int(48 * self.sx), int(140 * self.sy),
+            self.screen_w - int(96 * self.sx), int(840 * self.sy),
+            'font13', 'FFB0BEC5', 'FF8B0000', white_tex, 'FF000000',
+            int(110 * self.sx), int(62 * self.sy),
+            int(16 * self.sx), int(18 * self.sy), int(76 * self.sy), int(8 * self.sy), 0
+        )
         self.addControl(self.list_control)
+        _ep_total = len(episodes or [])
+        _watched_eps = set()
+        for _w in (getattr(self, 'watched_episodes', None) or ()):
+            try:
+                _watched_eps.add(int(_w))
+            except Exception:
+                pass
+        _tmdb_id = getattr(self, 'tmdb_id', None)
+        if _tmdb_id:
+            try:
+                _s_sets, _ep_sets = riyu_build_watched_sets(
+                    _tmdb_id, media_type='tv', season_no=season_no, total_episodes=max(_ep_total, 12)
+                )
+                if _ep_sets:
+                    _watched_eps |= {int(x) for x in _ep_sets}
+                elif int(season_no or 1) in {int(x) for x in (_s_sets or ())}:
+                    _watched_eps |= set(range(1, max(_ep_total, 12) + 1))
+            except Exception:
+                pass
         for idx, ep in enumerate(episodes or [], 1):
+            air = ''
+            air_ymd = ''
+            is_watched = False
+            unaired = False
+            ep_no = idx
+            s_val = int(season_no or 1)
+            rating_val = None
             if isinstance(ep, dict):
                 ep_no = int(ep.get('episode_number') or idx)
                 s_val = int(ep.get('season_number') or season_no or 1)
                 ep_name = str(ep.get('name') or f'Episode {ep_no}')
-                air = str(ep.get('air_date') or '')
+                air_raw = str(ep.get('air_date') or ep.get('first_aired') or ep.get('aired') or '').strip()
+                unaired, air = _ryu_unaired_tag(air_raw)
+                air_ymd = air if len(air) == 10 else ''
+                is_watched = (not unaired) and (ep_no in _watched_eps or bool(ep.get('watched')))
+                rating_val = ep.get('vote_average')
                 still = ep.get('still_path')
                 thumb = ('https://' + 'image.tmdb.' + 'org/t/p/w300' + str(still)) if still else (backdrop or white_tex)
-                lbl = f'S{s_val:02d}E{ep_no:02d}  |  {ep_name}   ({air})'
+                base_lbl = f'S{s_val:02d}E{ep_no:02d}  |  {ep_name}'
             else:
                 thumb = backdrop or white_tex
-                lbl = str(ep).replace('|', '|')
-            li = xbmcgui.ListItem(label=str(lbl)[:145])
+                raw_s = str(ep)
+                has_w = ('WATCHED' in raw_s.upper())
+                clean_s = re.sub(r'\[/?COLOR[^\]]*\]|\[[/?][BI]\]', '', raw_s)
+                clean_s = re.sub(r'\s*\|\s*\[?WATCHED\]?\b.*$', '', clean_s, flags=re.I).strip()
+                m_ep = re.search(r'S(\d+)E(\d+)', clean_s, re.I)
+                if m_ep:
+                    s_val, ep_no = int(m_ep.group(1)), int(m_ep.group(2))
+                unaired, air = _ryu_unaired_tag(clean_s)
+                air_ymd = air if len(air) == 10 else ''
+                is_watched = (not unaired) and (ep_no in _watched_eps or has_w)
+                base_lbl = clean_s
+
+            air_txt = air_ymd or air or 'TBA'
+            clean_base = re.sub(r'\s*\|\s*\[B\]WATCHED\b.*', '', base_lbl, flags=re.I)
+            clean_base = re.sub(r'^\[WATCHED\]\s*', '', clean_base, flags=re.I).strip()
+            if unaired:
+                right_lbl = f'{air_txt}  UNAIRED'
+                lbl = f'[COLOR red][I]{_ryu_clean_ep_text(base_lbl)}   [{air_txt} UNAIRED][/I][/COLOR]'
+            elif is_watched:
+                right_lbl = f'{air_txt}  WATCHED'
+                lbl = f'{_ryu_clean_ep_text(base_lbl)}   ({air_txt})      [COLOR FF1B8A3E][B]WATCHED[/B][/COLOR]'
+            else:
+                right_lbl = air_txt
+                lbl = f'{clean_base}   ({air_txt})'
+
+            li = xbmcgui.ListItem(label=lbl[:240], label2=right_lbl[:90])
             li.setArt({'thumb': thumb, 'icon': thumb})
+            try:
+                tag = li.getVideoInfoTag()
+                tag.setSeason(s_val)
+                tag.setEpisode(ep_no)
+                if air_ymd:
+                    tag.setFirstAired(air_ymd)
+                tag.setPlaycount(1 if is_watched else 0)
+            except Exception:
+                pass
+            li.setProperty('is_unaired', 'true' if unaired else 'false')
+            _ryu_set_is_watched_ui(li, 'true' if is_watched else 'false')
+            li.setProperty('aired_date', air_txt)
             self.list_control.addItem(li)
         self.setFocus(self.list_control)
     def onAction(self, action):
@@ -1259,11 +1443,28 @@ def riyu_build_watched_sets(tmdb_id, media_type='tv', seasons=None, season_no=No
 
     return watched_seasons, watched_episodes
 
-def select_fullscreen_row(title, backdrop, rows, watched_indices=None):
-    import re
-    title = re.sub(r'[^\x20-\x7E\u0E00-\u0E7F]', '|', str(title))
-    _w_idx = set(watched_indices or []); rows = [(re.sub(r'[^\x20-\x7E\u0E00-\u0E7F]', '|', str(r)) + (' | [COLOR FF55E68A][B]WATCHED[/B][/COLOR]' if i in _w_idx else '')) for i, r in enumerate(rows or [])]
-    picker = FullscreenSeasonEpisodePicker(title, backdrop, rows)
+def select_fullscreen_row(title, backdrop, rows, watched_indices=None, tmdb_id=None, season_no=None, watched_episodes=None):
+    _w_eps = {int(x) for x in (watched_episodes or ()) if str(x).isdigit()}
+    _w_idx = {int(x) for x in (watched_indices or ()) if str(x).isdigit()}
+    _rows_clean = []
+    for i, r in enumerate(rows or []):
+        if isinstance(r, dict):
+            _rows_clean.append(r)
+            continue
+        _s = re.sub(r'[^\x20-\x7E\u0E00-\u0E7F]', '|', str(r))
+        _is_un = ('UNAIRED' in _s.upper())
+        _has_w = ('WATCHED' in _s.upper())
+        _m_ep = re.search(r'S\d+E(\d+)', _s, re.I)
+        _ep_no = int(_m_ep.group(1)) if _m_ep else None
+        _is_w = (_ep_no in _w_eps) if (_w_eps and _ep_no is not None) else (i in _w_idx)
+        if _is_un:
+            _s = re.sub(r'\s*\|\s*\[COLOR[^\]]*\]\[B\]WATCHED\[/B\]\[/COLOR\]', '', _s, flags=re.I)
+        elif _is_w and (not _has_w):
+            _s = _s + '   [COLOR FF1B8A3E][B]WATCHED[/B][/COLOR]'
+        _rows_clean.append(_s)
+    rows = _rows_clean
+    _ep_set = watched_episodes if watched_episodes is not None else watched_indices
+    picker = FullscreenSeasonEpisodePicker(title, backdrop, rows, season_no=season_no or 1, tmdb_id=tmdb_id, watched_episodes=_ep_set)
     picker.doModal()
     selected = picker.selected_index
     del picker
@@ -2642,23 +2843,28 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         self.populate_row(5002, 104, 'movie/popular', 'POPULAR MOVIES')
         self.populate_row(5003, 105, 'discover/tv', 'POPULAR ANIME & SERIES', {'with_genres': '16', 'with_original_language': 'ja', 'sort_by': 'popularity.desc'})
         self.focus_panel_or_home(5001)
+def _ryu_calc_next_episode(tmdb_id, season, episode):
+    """Return the next aired/listed episode position, falling back to E+1."""
+    next_season, next_episode = int(season), int(episode) + 1
+    try:
+        detail = fetch_tmdb_detail('tv', tmdb_id)
+        season_count = int((detail or {}).get('number_of_seasons') or next_season)
+        api_key = get_tmdb_key()
+        url = f"https://api.themoviedb.org/3/tv/{tmdb_id}/season/{season}"
+        response = SESSION.get(url, params={'api_key': api_key, 'language': 'en-US'}, timeout=8)
+        if response.ok:
+            season_data = response.json()
+            episode_count = int(season_data.get('number_of_episodes') or len(season_data.get('episodes') or []))
+            if episode_count and int(episode) >= episode_count and next_season < season_count:
+                next_season, next_episode = next_season + 1, 1
+    except Exception as exc:
+        xbmc.log(f'[RyuStream] Could not determine next episode boundary: {exc}', xbmc.LOGDEBUG)
+    return next_season, next_episode
+
+
     def get_next_episode(self, tmdb_id, season, episode):
-        """Return the next aired/listed episode position, falling back to E+1."""
-        next_season, next_episode = int(season), int(episode) + 1
-        try:
-            detail = fetch_tmdb_detail('tv', tmdb_id)
-            season_count = int((detail or {}).get('number_of_seasons') or next_season)
-            api_key = get_tmdb_key()
-            url = f"https://api.themoviedb.org/3/tv/{tmdb_id}/season/{season}"
-            response = SESSION.get(url, params={'api_key': api_key, 'language': 'en-US'}, timeout=8)
-            if response.ok:
-                season_data = response.json()
-                episode_count = int(season_data.get('number_of_episodes') or len(season_data.get('episodes') or []))
-                if episode_count and int(episode) >= episode_count and next_season < season_count:
-                    next_season, next_episode = next_season + 1, 1
-        except Exception as exc:
-            xbmc.log(f'[RyuStream] Could not determine next episode boundary: {exc}', xbmc.LOGDEBUG)
-        return next_season, next_episode
+        """Delegate next-episode calculation to shared helper."""
+        return _ryu_calc_next_episode(tmdb_id, season, episode)
     def open_home_menu(self):
         self.set_cloud_mode(False)
         choices = [
@@ -2819,7 +3025,8 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     runtime = row.get('runtime')
                     detail_parts = []
                     if air_date:
-                        detail_parts.append(air_date[:4])
+                        _d = str(air_date).strip()
+                        detail_parts.append(_d[:10] if len(_d) >= 10 else _d[:4])
                     if runtime:
                         detail_parts.append(f'{int(runtime)} min')
                     suffix = f"  |  {'  |  '.join(detail_parts)}" if detail_parts else ''
@@ -2830,7 +3037,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 episode_index = select_fullscreen_row(
                     f'{m_title} | S{season:02d}',
                     picker_backdrop, episode_labels,
-                    watched_indices=_w_indices)
+                    watched_indices=_w_eps, tmdb_id=_tmdb_for_ep, season_no=season, watched_episodes=_w_eps)
                 if episode_index < 0:
                     return
                 episode = int(episodes[episode_index].get('episode_number') or 1)
@@ -2838,7 +3045,28 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         backdrop = li.getArt('fanart') or li.getArt('poster')
         internal_enabled = True
         external_allowed = ADDON.getSettingBool('enable_external_scraper')
-        scrape_dialog = ScrapeBackdropDialog(m_title, backdrop)
+        _scrape_heading = m_title
+        try:
+            if str(locals().get('m_type') or '').lower() == 'tv' and locals().get('tmdb_id'):
+                _s_num = int(locals().get('season') or 0)
+                _e_num = int(locals().get('episode') or 0)
+                if _s_num > 0 and _e_num > 0:
+                    _ep_title = ''
+                    _s_details = locals().get('season_details')
+                    if not isinstance(_s_details, dict) and 'fetch_tmdb_season' in globals():
+                        _s_details = fetch_tmdb_season(locals().get('tmdb_id'), _s_num) or {}
+                    if isinstance(_s_details, dict):
+                        for _row in (_s_details.get('episodes') or []):
+                            if isinstance(_row, dict) and int(_row.get('episode_number') or -1) == _e_num:
+                                _ep_title = str(_row.get('name') or '').strip()
+                                break
+                    _ep_tag = f'S{_s_num:02d}E{_e_num:02d}'
+                    if _ep_title:
+                        _ep_tag += f' - {_ep_title}'
+                    _scrape_heading = f'{m_title} | {_ep_tag}'
+        except Exception:
+            _scrape_heading = m_title
+        scrape_dialog = ScrapeBackdropDialog(_scrape_heading, backdrop)
         scrape_dialog.update_status('Searching Internal Scrapers (Torrentio / Comet / Torz)...', '4K / 1080p / 720p')
         scrape_dialog.show()
         xbmc.sleep(50)
@@ -2872,10 +3100,15 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         st['sources'] = [sn]; st['label'] = f"[{sn}] {st.get('name','Stream')}"[:220]
                         seen[dk] = len(unique); unique.append(st)
                 result['streams'] = unique
-            except Exception as e: result['errors'].append(str(e))
+            except Exception as e:
+                result['errors'].append(str(e))
+                xbmc.log(f'[RyuStream] next_ep scrape err={e!r}', xbmc.LOGWARNING)
             result['phase'] = 'cache'
             try: result['cache_summary'] = mark_provider_cache(result['streams'], get_imdb_id(tmdb_id, m_type), m_type, season, episode)
-            except Exception: result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
+            except Exception as _ce:
+                xbmc.log(f'[RyuStream] next_ep cache err={_ce!r}', xbmc.LOGWARNING)
+                result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
+            xbmc.log(f'[RyuStream] next_ep int done streams={len(result.get("streams") or [])} errs={result.get("errors")}', xbmc.LOGINFO)
         w = threading.Thread(target=scrape, args=(True, False), daemon=True); w.start()
         _w_deadline = time.monotonic() + 45.0
         _mon = xbmc.Monitor()
@@ -2886,6 +3119,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 break
             xbmc.sleep(100)
         scrape_dialog.close()
+        if w.is_alive():
+            w.join(timeout=1.5)
+        xbmc.log(f'[RyuStream] next_ep after_int alive={w.is_alive()} streams={len(result.get("streams") or [])}', xbmc.LOGINFO)
         ext_done = False
         while True:
             all_streams = result['streams']
@@ -2896,6 +3132,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             streams.sort(key=lambda s: (0 if s.get('cache_status') == 'CACHED' else 1, 0 if ('[SEASON PACK]' in str(s.get('name', '')) or '[SEASON PACK]' in str(s.get('label', ''))) else 1))
             if not streams and ext_done:
                 xbmcgui.Dialog().notification('RyuStream', 'No streams found.', xbmcgui.NOTIFICATION_INFO, 4000); return
+            picker = None
             if not streams and not ext_done: sel = -2
             else:
                 ext_st = 'Click top item / Press RIGHT' if not ext_done else str(source_counts['External'])
@@ -2912,16 +3149,23 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     sel -= 1
                 if sel == -2:
                     ADDON.setSettingBool('enable_external_scraper', True)
-                    del picker; ext_done = True
+                    if picker is not None: del picker
+                    ext_done = True
+                    xbmc.log(f'[RyuStream] next_ep ext start title={m_title!r} s={season} e={episode}', xbmc.LOGINFO)
                     ed = ScrapeBackdropDialog(m_title, backdrop); ed.update_status('Searching External Scrapers...', 'CocoScrapers'); ed.show()
                     ew = threading.Thread(target=scrape, args=(False, True), daemon=True); ew.start()
                     _ew_deadline = time.monotonic() + 30.0
+                    _emon = xbmc.Monitor()
                     while ew.is_alive():
+                        if _emon.abortRequested():
+                            break
                         if time.monotonic() >= _ew_deadline:
                             ed.update_status('External scraper timeout reached...', 'Using collected results')
                             break
                         xbmc.sleep(100)
-                    ed.close(); continue
+                    ed.close()
+                    xbmc.log(f'[RyuStream] next_ep ext done rows={len(result.get("streams") or [])}', xbmc.LOGINFO)
+                    continue
                 if sel < 0: del picker; return
                 break
         picker.show(); picker.show_resolving()
@@ -3065,6 +3309,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             video_playlist.add(stream_url, play_li)
             if m_type == 'tv' and ADDON.getSetting('scrape_next_episode_prompt') != 'false':
                 ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
+                ADDON.setSetting('next_episode_track_path', str(stream_url or ''))
             try:
 
                 _tid_watch = str(tmdb_id or '').strip()
@@ -3132,11 +3377,14 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     threading.Thread(target=_riyu_watch_worker, args=(_tid_watch, _s_watch, _e_watch), daemon=True).start()
             except Exception:
                 pass
+            if m_type == 'tv' and ADDON.getSetting('scrape_next_episode_prompt') != 'false':
+                ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
                 ADDON.setSetting('next_episode_track_season', str(season))
                 ADDON.setSetting('next_episode_track_episode', str(episode))
                 ADDON.setSetting('next_episode_track_title', m_title)
-                ADDON.setSetting('next_episode_track_path', stream_url)
+                ADDON.setSetting('next_episode_track_path', str(stream_url or ''))
                 ADDON.setSetting('next_episode_prompted_path', '')
+            ADDON.setSetting('next_episode_prompted_ep', '')
             try:
                 _mon = xbmc.Monitor()
                 _pl = xbmc.Player()
@@ -3233,6 +3481,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         break
         elif m_type == 'tv':
             ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
+            ADDON.setSetting('next_episode_track_path', str(stream_url or ''))
+            ADDON.setSetting('next_episode_prompted_path', '')
+            ADDON.setSetting('next_episode_prompted_ep', '')
             try:
 
                 _tid_watch = str(tmdb_id or '').strip()
@@ -3304,6 +3555,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             ADDON.setSetting('next_episode_track_title', m_title)
             ADDON.setSetting('next_episode_track_path', stream_url)
             ADDON.setSetting('next_episode_prompted_path', '')
+            ADDON.setSetting('next_episode_prompted_ep', '')
             try:
                 _mon = xbmc.Monitor()
                 _pl = xbmc.Player()
@@ -3414,9 +3666,10 @@ def riyu_build_req(prov, mt, tid, s_no, e_no, ts, get_set):
         if not tok: return None
         body = {"movies": [{"ids": {"tmdb": tv}}]} if mt == "movie" else {"shows": [{"ids": {"tmdb": tv}, "seasons": [{"number": s_no, "episodes": [{"number": e_no}]}]}]}
         headers = {"Content-Type": "application/json", "User-Agent": "RyuStream-Kodi"}
-        if len(tok) > 40 or "." in tok:
+        if len(tok) > 40 or "." in tok or bool(get_set(["mdblist_refresh"])):
             headers["Authorization"] = f"Bearer {tok}"
             return ("https://api.mdblist.com/sync/watched", body, headers)
+        return (f"https://api.mdblist.com/sync/watched?apikey={tok}", body, headers)
     if prov == "wetrakr":
         tok = get_set(["wetrakr_token", "wetrakr_access_token"])
         if not tok: return None
@@ -4097,7 +4350,7 @@ def _riyu_scrobble_worker(media_type, tmdb_id, season_no=0, episode_no=0, watche
                 li.setArt({'poster': poster, 'thumb': poster, 'icon': poster, 'fanart': fanart})
                 watched = str(tid) in watched_ids.get(mt, set())
                 if watched:
-                    li.setProperty('is_watched', 'true')
+                    _ryu_set_is_watched_ui(li, 'true')
                     try:
                         _lbl = li.getLabel() or str(title)[:145]
                         if '✓' not in _lbl:
@@ -4136,10 +4389,25 @@ def _riyu_scrobble_worker(media_type, tmdb_id, season_no=0, episode_no=0, watche
                 li.setProperty('season_number', str(season_no))
                 li.setProperty('episode_number', str(episode_no))
                 li.setProperty('year', year)
-                li.setProperty('subtitle', f'S{season_no:02d}E{episode_no:02d}  |  TMDb {rating:.1f}')
+                _aired = str(episode_info.get('air_date') or entry.get('air_date') or '').strip()[:10]
+                _ep_rating = float(episode_info.get('vote_average') or rating or 0.0)
+                _votes = int(episode_info.get('vote_count') or 0)
+                _unaired = _ryu_is_unaired(_aired)
+                _date_prefix = f'[{_aired}] ' if _aired else ''
+                _base_ep_label = f'{_date_prefix}{label}'[:145]
+                _disp_label = f'[COLOR red][I]{_base_ep_label}[/I][/COLOR]' if _unaired else _base_ep_label
+                li.setLabel(_disp_label)
+                li.setProperty('aired', _aired)
+                li.setProperty('firstaired', _aired)
+                li.setProperty('is_unaired', 'true' if _unaired else 'false')
+                li.setProperty('subtitle', f'S{season_no:02d}E{episode_no:02d}  |  {_aired or "TBA"}  |  TMDb {_ep_rating:.1f}')
                 li.setProperty('plot', plot)
                 li.setArt({'poster': poster, 'thumb': poster, 'icon': poster, 'fanart': fanart})
-                set_video_info(li, label, int(year) if year.isdigit() else 0, rating, plot)
+                _ep_watched = False if _unaired else bool(entry.get('watched') or is_item_watched(episode_tmdb_id or show_id, 'episode'))
+                if _unaired:
+                    _ryu_set_is_watched_ui(li, 'true' if (watched and False) else 'false')
+                    li.setProperty('status_badge', '')
+                set_video_info(li, _disp_label, int(year) if str(year).isdigit() else 0, _ep_rating, plot, watched=_ep_watched, media_type='episode', aired=_aired, season=season_no, episode=episode_no, votes=_votes)
                 return li
             with ThreadPoolExecutor(max_workers=6) as ex:
                 card_builder = build_episode_card if raw_episode_entries else build_card
@@ -4436,7 +4704,7 @@ def _riyu_scrobble_worker(media_type, tmdb_id, season_no=0, episode_no=0, watche
             if operation in ('episode_watch', 'episode_unwatch'):
                 watched = operation == 'episode_watch'
                 if self._context_mark_remote_watched(service, 'episode', tmdb_id, title, watched, item):
-                    item.setProperty('is_watched', 'true' if watched else 'false')
+                    _ryu_set_is_watched_ui(item, 'true' if watched else 'false')
                     item.setInfo('video', {'playcount': 1 if watched else 0})
             elif operation == 'rate_episode':
                 self._context_rate_item(service, 'episode', item.getProperty('episode_tmdb_id') or tmdb_id, title)
@@ -4561,7 +4829,7 @@ def _riyu_scrobble_worker(media_type, tmdb_id, season_no=0, episode_no=0, watche
             self._create_trakt_list_with_item(media_type, tmdb_id, title)
         elif operation in ('watch', 'unwatch'):
             self._context_mark_remote_watched(service, media_type, tmdb_id, title, operation == 'watch')
-            item.setProperty('is_watched', 'true' if operation == 'watch' else 'false')
+            _ryu_set_is_watched_ui(item, 'true' if operation == 'watch' else 'false')
             item.setInfo('video', {'playcount': 1 if operation == 'watch' else 0})
         elif operation == 'rate':
             self._context_rate_item(service, media_type, tmdb_id, title)
@@ -4885,7 +5153,21 @@ def _riyu_scrobble_worker(media_type, tmdb_id, season_no=0, episode_no=0, watche
                             pass
                 finally:
                     conn.close()
-            item.setProperty('is_watched', 'true' if action == 'watched' else 'false')
+            _ryu_set_is_watched_ui(item, 'true' if action == 'watched' else 'false')
+            if action != 'watched':
+                try:
+                    if 'clear_watched_cache' in globals():
+                        clear_watched_cache()
+                except Exception as _e_wc:
+                    try:
+                        xbmc.log('[RyuStream] clear_watched_cache_err: %s' % _e_wc, xbmc.LOGWARNING)
+                    except Exception:
+                        pass
+                try:
+                    if not xbmc.Player().isPlaying():
+                        xbmc.executebuiltin('Container.Refresh')
+                except Exception:
+                    pass
             item.setInfo('video', {'playcount': 1 if action == 'watched' else 0})
             xbmcgui.Dialog().notification('RyuStream', 'Watched status updated', xbmcgui.NOTIFICATION_INFO, 2000)
         elif action == 'refresh':
@@ -5502,22 +5784,8 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
         self.populate_row(5003, 105, 'discover/tv', 'POPULAR ANIME & SERIES', {'with_genres': '16', 'with_original_language': 'ja', 'sort_by': 'popularity.desc'})
         self.focus_panel_or_home(5001)
     def get_next_episode(self, tmdb_id, season, episode):
-        """Return the next aired/listed episode position, falling back to E+1."""
-        next_season, next_episode = int(season), int(episode) + 1
-        try:
-            detail = fetch_tmdb_detail('tv', tmdb_id)
-            season_count = int((detail or {}).get('number_of_seasons') or next_season)
-            api_key = get_tmdb_key()
-            url = f"https://api.themoviedb.org/3/tv/{tmdb_id}/season/{season}"
-            response = SESSION.get(url, params={'api_key': api_key, 'language': 'en-US'}, timeout=8)
-            if response.ok:
-                season_data = response.json()
-                episode_count = int(season_data.get('number_of_episodes') or len(season_data.get('episodes') or []))
-                if episode_count and int(episode) >= episode_count and next_season < season_count:
-                    next_season, next_episode = next_season + 1, 1
-        except Exception as exc:
-            xbmc.log(f'[RyuStream] Could not determine next episode boundary: {exc}', xbmc.LOGDEBUG)
-        return next_season, next_episode
+        """Delegate next-episode calculation to shared helper."""
+        return _ryu_calc_next_episode(tmdb_id, season, episode)
     def open_home_menu(self):
         self.set_cloud_mode(False)
         choices = [
@@ -5678,7 +5946,8 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     runtime = row.get('runtime')
                     detail_parts = []
                     if air_date:
-                        detail_parts.append(air_date[:4])
+                        _d = str(air_date).strip()
+                        detail_parts.append(_d[:10] if len(_d) >= 10 else _d[:4])
                     if runtime:
                         detail_parts.append(f'{int(runtime)} min')
                     suffix = f"  |  {'  |  '.join(detail_parts)}" if detail_parts else ''
@@ -5689,7 +5958,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 episode_index = select_fullscreen_row(
                     f'{m_title} | S{season:02d}',
                     picker_backdrop, episode_labels,
-                    watched_indices=_w_indices)
+                    watched_indices=_w_eps, tmdb_id=_tmdb_for_ep, season_no=season, watched_episodes=_w_eps)
                 if episode_index < 0:
                     return
                 episode = int(episodes[episode_index].get('episode_number') or 1)
@@ -5731,10 +6000,15 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         st['sources'] = [sn]; st['label'] = f"[{sn}] {st.get('name','Stream')}"[:220]
                         seen[dk] = len(unique); unique.append(st)
                 result['streams'] = unique
-            except Exception as e: result['errors'].append(str(e))
+            except Exception as e:
+                result['errors'].append(str(e))
+                xbmc.log(f'[RyuStream] next_ep scrape err={e!r}', xbmc.LOGWARNING)
             result['phase'] = 'cache'
             try: result['cache_summary'] = mark_provider_cache(result['streams'], get_imdb_id(tmdb_id, m_type), m_type, season, episode)
-            except Exception: result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
+            except Exception as _ce:
+                xbmc.log(f'[RyuStream] next_ep cache err={_ce!r}', xbmc.LOGWARNING)
+                result['cache_summary'] = {'checked': [], 'errors': [], 'hits': 0, 'providers': {}}
+            xbmc.log(f'[RyuStream] next_ep int done streams={len(result.get("streams") or [])} errs={result.get("errors")}', xbmc.LOGINFO)
         w = threading.Thread(target=scrape, args=(True, False), daemon=True); w.start()
         _w_deadline = time.monotonic() + 45.0
         _mon = xbmc.Monitor()
@@ -5745,6 +6019,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 break
             xbmc.sleep(100)
         scrape_dialog.close()
+        if w.is_alive():
+            w.join(timeout=1.5)
+        xbmc.log(f'[RyuStream] next_ep after_int alive={w.is_alive()} streams={len(result.get("streams") or [])}', xbmc.LOGINFO)
         ext_done = False
         while True:
             all_streams = result['streams']
@@ -5753,9 +6030,11 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             source_counts = {'Internal': sum(1 for i in all_streams if any(s.startswith('Internal /') for s in i.get('sources',[]))), 'External': sum(1 for i in all_streams if any(s.startswith('External /') for s in i.get('sources',[])))}
             streams = balance_scraper_sources(apply_quality_filter(all_streams, self.quality_mode))
             streams.sort(key=lambda s: (0 if s.get('cache_status') == 'CACHED' else 1, 0 if ('[SEASON PACK]' in str(s.get('name', '')) or '[SEASON PACK]' in str(s.get('label', ''))) else 1))
+            picker = None
             if not streams and ext_done:
                 xbmcgui.Dialog().notification('RyuStream', 'No streams found.', xbmcgui.NOTIFICATION_INFO, 4000); return
-            if not streams and not ext_done: sel = -2
+            if not streams and not ext_done:
+                sel = -2
             else:
                 ext_st = 'Click top item / Press RIGHT' if not ext_done else str(source_counts['External'])
                 display_streams = list(streams)
@@ -5769,20 +6048,31 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     sel = -2
                 elif has_ext_btn and sel > 0:
                     sel -= 1
-                if sel == -2:
-                    ADDON.setSettingBool('enable_external_scraper', True)
-                    del picker; ext_done = True
-                    ed = ScrapeBackdropDialog(m_title, backdrop); ed.update_status('Searching External Scrapers...', 'CocoScrapers'); ed.show()
-                    ew = threading.Thread(target=scrape, args=(False, True), daemon=True); ew.start()
-                    _ew_deadline = time.monotonic() + 30.0
-                    while ew.is_alive():
-                        if time.monotonic() >= _ew_deadline:
-                            ed.update_status('External scraper timeout reached...', 'Using collected results')
-                            break
-                        xbmc.sleep(100)
-                    ed.close(); continue
-                if sel < 0: del picker; return
-                break
+            if sel == -2:
+                ADDON.setSettingBool('enable_external_scraper', True)
+                if picker is not None: del picker
+                ext_done = True
+                ed = ScrapeBackdropDialog(m_title, backdrop); ed.update_status('Searching External Scrapers...', 'CocoScrapers'); ed.show()
+                xbmc.log(f'[RyuStream] next_ep ext start title={m_title!r} s={season} e={episode}', xbmc.LOGINFO)
+                ew = threading.Thread(target=scrape, args=(False, True), daemon=True); ew.start()
+                _ew_deadline = time.monotonic() + 30.0
+                _ew_mon = xbmc.Monitor()
+                while ew.is_alive():
+                    if _ew_mon.abortRequested():
+                        xbmc.log('[RyuStream] next_ep ext abort requested', xbmc.LOGWARNING)
+                        break
+                    if time.monotonic() >= _ew_deadline:
+                        ed.update_status('External scraper timeout reached...', 'Using collected results')
+                        xbmc.log('[RyuStream] next_ep ext timeout reached', xbmc.LOGWARNING)
+                        break
+                    xbmc.sleep(100)
+                ew.join(timeout=1.5)
+                xbmc.log(f'[RyuStream] next_ep ext done alive={ew.is_alive()} total={len(result.get("streams") or [])}', xbmc.LOGINFO)
+                ed.close(); continue
+            if sel < 0:
+                if picker is not None: del picker
+                return
+            break
         picker.show(); picker.show_resolving()
         stream_url = None
         resolved_stream_index = -1
@@ -5863,6 +6153,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         for _, fn in _sub_tasks:
                             subtitle_paths.extend(fn())
                     subtitle_paths = list(dict.fromkeys([x for x in subtitle_paths if x]))
+                    _raw_sub_count = len(subtitle_paths)
                     try:
                         subtitle_paths = (globals().get('_ryu_filter_sub_paths') or _ryu_filter_sub_paths)(subtitle_paths, fallback_eng=True)
                     except Exception as _f_exc:
@@ -5871,10 +6162,10 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     if subtitle_paths:
                         play_li.setSubtitles(subtitle_paths)
                         sub_names = ', '.join([os.path.basename(p) for p in subtitle_paths[:2]])
-                        xbmcgui.Dialog().notification('RyuStream', f'{_sub_label} subtitle ({_ryu_submaker_lang_code()}) load', xbmcgui.NOTIFICATION_INFO, 3500)
-                        xbmc.log(f'[RyuStream] attached {len(subtitle_paths)} {_sub_label} subtitle(s): {sub_names}', xbmc.LOGINFO)
+                        xbmcgui.Dialog().notification('RyuStream', f'{_sub_label} subtitle ({_ryu_normalize_lang(_ryu_submaker_lang_code()).upper()}) load', xbmcgui.NOTIFICATION_INFO, 3500)
+                        xbmc.log(f'[RyuStream] attached {len(subtitle_paths)}/{_raw_sub_count} {_sub_label} subtitle(s): {sub_names}', xbmc.LOGINFO)
                     else:
-                        xbmc.log(f'[RyuStream] no matching {_sub_label} subtitle(s) to attach', xbmc.LOGINFO)
+                        xbmc.log(f'[RyuStream] no matching {_sub_label} subtitle(s) to attach (raw={_raw_sub_count}, lang={_ryu_normalize_lang(_ryu_submaker_lang_code()).upper()})', xbmc.LOGINFO)
             except Exception as exc:
                 xbmc.log(f'[RyuStream] Could not attach subtitles: {exc}', xbmc.LOGWARNING)
         try:
@@ -5949,6 +6240,12 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             video_playlist.add(stream_url, play_li)
             if m_type == 'tv' and ADDON.getSetting('scrape_next_episode_prompt') != 'false':
                 ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
+                ADDON.setSetting('next_episode_track_season', str(season))
+                ADDON.setSetting('next_episode_track_episode', str(episode))
+                ADDON.setSetting('next_episode_track_title', str(m_title or ''))
+                ADDON.setSetting('next_episode_track_path', str(stream_url or ''))
+                ADDON.setSetting('next_episode_prompted_path', '')
+                ADDON.setSetting('next_episode_prompted_ep', '')
             try:
 
                 _tid_watch = str(tmdb_id or '').strip()
@@ -6032,11 +6329,6 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     threading.Thread(target=_riyu_watch_worker, args=(_tid_watch, _s_watch, _e_watch), daemon=True).start()
             except Exception:
                 pass
-                ADDON.setSetting('next_episode_track_season', str(season))
-                ADDON.setSetting('next_episode_track_episode', str(episode))
-                ADDON.setSetting('next_episode_track_title', m_title)
-                ADDON.setSetting('next_episode_track_path', stream_url)
-                ADDON.setSetting('next_episode_prompted_path', '')
             pass  # unblocked Player().play; watched_history handled by _riyu_watch_worker
             try:
                 _mon_mt = str(locals().get('m_type') or 'tv')
@@ -6047,8 +6339,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                     threading.Thread(target=_riyu_monitor_playback_progress, args=(_mon_mt, _mon_tid, _mon_s, _mon_e), daemon=True).start()
             except Exception:
                 pass
-            ADDON.setSetting('next_episode_track_tmdb_id', '')
-            ADDON.setSetting('next_episode_track_path', '')
+            if str(locals().get('m_type') or '') != 'tv':
+                ADDON.setSetting('next_episode_track_tmdb_id', '')
+                ADDON.setSetting('next_episode_track_path', '')
         # Keep the selected episode in Kodi's video playlist so a scraped next
         # episode can be queued and start automatically when this one ends.
         if not queue_after_current:
@@ -6081,6 +6374,9 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                         break
         elif m_type == 'tv':
             ADDON.setSetting('next_episode_track_tmdb_id', str(tmdb_id or ''))
+            ADDON.setSetting('next_episode_track_path', str(stream_url or ''))
+            ADDON.setSetting('next_episode_prompted_path', '')
+            ADDON.setSetting('next_episode_prompted_ep', '')
             try:
 
                 _tid_watch = str(tmdb_id or '').strip()
@@ -6140,6 +6436,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             ADDON.setSetting('next_episode_track_title', m_title)
             ADDON.setSetting('next_episode_track_path', stream_url)
             ADDON.setSetting('next_episode_prompted_path', '')
+            ADDON.setSetting('next_episode_prompted_ep', '')
             try:
                 _mon = xbmc.Monitor()
                 _pl = xbmc.Player()
@@ -6721,7 +7018,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                 li.setArt({'poster': poster, 'thumb': poster, 'icon': poster, 'fanart': fanart})
                 watched = str(tid) in watched_ids.get(mt, set())
                 if watched:
-                    li.setProperty('is_watched', 'true')
+                    _ryu_set_is_watched_ui(li, 'true')
                     try:
                         _lbl = li.getLabel() or str(title)[:145]
                         if '✓' not in _lbl:
@@ -7060,7 +7357,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             if operation in ('episode_watch', 'episode_unwatch'):
                 watched = operation == 'episode_watch'
                 if self._context_mark_remote_watched(service, 'episode', tmdb_id, title, watched, item):
-                    item.setProperty('is_watched', 'true' if watched else 'false')
+                    _ryu_set_is_watched_ui(item, 'true' if watched else 'false')
                     item.setInfo('video', {'playcount': 1 if watched else 0})
             elif operation == 'rate_episode':
                 self._context_rate_item(service, 'episode', item.getProperty('episode_tmdb_id') or tmdb_id, title)
@@ -7185,7 +7482,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
             self._create_trakt_list_with_item(media_type, tmdb_id, title)
         elif operation in ('watch', 'unwatch'):
             self._context_mark_remote_watched(service, media_type, tmdb_id, title, operation == 'watch')
-            item.setProperty('is_watched', 'true' if operation == 'watch' else 'false')
+            _ryu_set_is_watched_ui(item, 'true' if operation == 'watch' else 'false')
             item.setInfo('video', {'playcount': 1 if operation == 'watch' else 0})
         elif operation == 'rate':
             self._context_rate_item(service, media_type, tmdb_id, title)
@@ -7503,7 +7800,7 @@ class RyuHomeWindow(xbmcgui.WindowXMLDialog):
                             pass
                 finally:
                     conn.close()
-            item.setProperty('is_watched', 'true' if action == 'watched' else 'false')
+            _ryu_set_is_watched_ui(item, 'true' if action == 'watched' else 'false')
             item.setInfo('video', {'playcount': 1 if action == 'watched' else 0})
             xbmcgui.Dialog().notification('RyuStream', 'Watched status updated', xbmcgui.NOTIFICATION_INFO, 2000)
         elif action == 'refresh':
@@ -7620,14 +7917,61 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
         self.page_step = max(1, self.visible_rows - 1)
         self.last_page_action = 0.0
         white_tex = os.path.join(ADDON_PATH, 'resources', 'skins', 'Default', 'media', 'white.png')
-        poster_art = (
-            kwargs.get('poster')
-            or kwargs.get('thumb')
-            or xbmc.getInfoLabel('ListItem.Art(poster)')
-            or xbmc.getInfoLabel('ListItem.Art(thumb)')
-            or backdrop
-            or white_tex
-        )
+        poster_art = (kwargs.get('poster') or kwargs.get('thumb') or '').strip()
+        _art_tid = ''
+        _art_mtype = 'tv'
+        try:
+            _sys_argv = ' '.join(getattr(sys, 'argv', []) or [])
+            _mt = re.search(r'[?&]tmdb_id=(\d+)', _sys_argv)
+            _mm = re.search(r'[?&]media_type=([a-zA-Z]+)', _sys_argv)
+            if _mm:
+                _art_mtype = _mm.group(1).lower()
+            _art_tid = (_mt.group(1) if _mt else '') or (ADDON.getSetting('next_episode_pending_tmdb_id') or '').strip()
+            if not poster_art and _art_tid:
+                for _ck in (
+                    f'tmdb_poster_{_art_mtype}_{_art_tid}',
+                    f'tmdb_tv_poster_{_art_tid}',
+                    f'tmdb_movie_poster_{_art_tid}',
+                ):
+                    if 'get_cache' in globals():
+                        _cached_p = get_cache(_ck)
+                        if isinstance(_cached_p, str) and _cached_p.startswith('http'):
+                            poster_art = _cached_p
+                            break
+                if not poster_art:
+                    for _fn_name in ('fetch_tmdb_details', 'get_tmdb_details', 'tmdb_details'):
+                        _fn = globals().get(_fn_name)
+                        if callable(_fn):
+                            try:
+                                _det = _fn(_art_tid, _art_mtype) or {}
+                            except TypeError:
+                                _det = _fn(_art_tid) or {}
+                            if isinstance(_det, dict):
+                                _pp = str(_det.get('poster_path') or '').strip()
+                                if _pp:
+                                    poster_art = _pp if _pp.startswith('http') else ('https://image.tmdb.org/t/p/w500' + (_pp if _pp.startswith('/') else '/' + _pp))
+                                    break
+                if not poster_art and _art_mtype == 'tv' and 'fetch_tmdb_season' in globals():
+                    _s_argv = re.search(r'[?&]season=(\d+)', _sys_argv)
+                    _s_num = int(_s_argv.group(1)) if _s_argv else 1
+                    _sd = fetch_tmdb_season(_art_tid, _s_num) or {}
+                    if isinstance(_sd, dict):
+                        _sp = str(_sd.get('poster_path') or '').strip()
+                        if _sp:
+                            poster_art = _sp if _sp.startswith('http') else ('https://image.tmdb.org/t/p/w500' + (_sp if _sp.startswith('/') else '/' + _sp))
+        except Exception:
+            pass
+        if not poster_art:
+            poster_art = (
+                xbmc.getInfoLabel('ListItem.Art(poster)')
+                or xbmc.getInfoLabel('ListItem.Art(thumb)')
+                or backdrop
+                or white_tex
+            )
+        try:
+            xbmc.log(f'[RyuStream][DBG] picker art tid={_art_tid!r} mtype={_art_mtype!r} poster={poster_art!r}', xbmc.LOGINFO)
+        except Exception:
+            pass
         # Keep focus off the native ControlList; it otherwise applies its own page movement
         # in addition to the explicit one-item navigation handled below.
         self.navigation_trap = xbmcgui.ControlButton(
@@ -7653,9 +7997,55 @@ class FullscreenStreamPickerDialog(xbmcgui.WindowDialog):
             poster_x, poster_y + poster_h + int(10 * self.sy), poster_w, int(52 * self.sy),
             f'[B]{title}[/B]', font='font14', textColor='FFFFFFFF', alignment=2
         ))
+        _ep_hdr = ''
+        _tid_p = ''
+        _s_p = ''
+        _e_p = ''
+        try:
+            _tid_p = (ADDON.getSetting('next_episode_pending_tmdb_id') or '').strip()
+            _s_p = (ADDON.getSetting('next_episode_pending_season') or '').strip()
+            _e_p = (ADDON.getSetting('next_episode_pending_episode') or '').strip()
+            _t_p = (ADDON.getSetting('next_episode_pending_title') or '').strip()
+            _t_low = str(title or '').lower()
+            _match_t = (not _t_p) or (_t_p.lower() in _t_low) or (_t_low in _t_p.lower())
+            if _s_p.isdigit() and _e_p.isdigit() and _match_t:
+                _s_i, _e_i = int(_s_p), int(_e_p)
+                _ep_name = ''
+                if _tid_p and 'fetch_tmdb_season' in globals():
+                    _sd = fetch_tmdb_season(_tid_p, _s_i) or {}
+                    for _row in (_sd.get('episodes') or []):
+                        if isinstance(_row, dict) and int(_row.get('episode_number') or -1) == _e_i:
+                            _ep_name = str(_row.get('name') or '').strip()
+                            break
+                _ep_hdr = f'S{_s_i:02d}E{_e_i:02d}' + (f' - {_ep_name}' if _ep_name else '')
+        except Exception:
+            _ep_hdr = ''
+        if not _ep_hdr:
+            try:
+                _sys_argv = ' '.join(getattr(sys, 'argv', []) or [])
+                _m_s = re.search(r'[?&]season=(\d+)', _sys_argv)
+                _m_e = re.search(r'[?&]episode=(\d+)', _sys_argv)
+                _m_t = re.search(r'[?&]tmdb_id=(\d+)', _sys_argv)
+                if _m_s and _m_e:
+                    _s_i, _e_i = int(_m_s.group(1)), int(_m_e.group(1))
+                    _ep_name = ''
+                    if _m_t and 'fetch_tmdb_season' in globals():
+                        _sd = fetch_tmdb_season(_m_t.group(1), _s_i) or {}
+                        for _row in (_sd.get('episodes') or []):
+                            if isinstance(_row, dict) and int(_row.get('episode_number') or -1) == _e_i:
+                                _ep_name = str(_row.get('name') or '').strip()
+                                break
+                    _ep_hdr = f'S{_s_i:02d}E{_e_i:02d}' + (f' - {_ep_name}' if _ep_name else '')
+            except Exception:
+                pass
+        _hdr_text = f'[B]{title}[/B]' + (f'[CR][COLOR FF10E6BC]{_ep_hdr}[/COLOR]' if _ep_hdr else '')
+        try:
+            xbmc.log(f'[RyuStream][DBG] picker hdr={_hdr_text!r} tid_p={_tid_p!r} s_p={_s_p!r} e_p={_e_p!r}', xbmc.LOGINFO)
+        except Exception:
+            pass
         self.addControl(xbmcgui.ControlLabel(
-            int(28 * self.sx), int(25 * self.sy), max(int(200 * self.sx), summary_x - int(48 * self.sx)), int(88 * self.sy),
-            f'[B]{title}[/B]', font='font16', textColor='FFFFFFFF'
+            int(28 * self.sx), int(25 * self.sy), max(int(200 * self.sx), summary_x - int(48 * self.sx)), int(104 * self.sy),
+            _hdr_text, font='font16', textColor='FFFFFFFF'
         ))
         self.list_control = xbmcgui.ControlList(
             self.list_x, self.list_y, self.list_w, self.list_h,
@@ -7956,13 +8346,47 @@ import xbmc as _ryu_xbmc, xbmcgui as _ryu_xbmcgui, xbmcaddon as _ryu_xbmcaddon
 
 class NextEpisodeCornerPopup(_ryu_xbmcgui.WindowXMLDialog):
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
         self.confirmed = False
-        self.msg_text = str(kwargs.get('msg_text', 'Play next episode?'))
+        self.msg_text = str(kwargs.pop('msg_text', 'Play next episode?'))
+        self.art_thumb = str(kwargs.pop('thumb', '') or '')
+        self.art_poster = str(kwargs.pop('poster', '') or '')
+        self.art_fanart = str(kwargs.pop('fanart', '') or '')
+        self.yes_label = str(kwargs.pop('yes_label', 'Play') or 'Play')
+        self.no_label = str(kwargs.pop('no_label', 'Cancel') or 'Cancel')
+        super().__init__(*args, **kwargs)
 
     def onInit(self):
         try:
-            self.getControl(3002).setLabel(self.msg_text)
+            self.setProperty('thumb', self.art_thumb or self.art_poster)
+            self.setProperty('poster', self.art_poster or self.art_thumb)
+            self.setProperty('fanart', self.art_fanart or self.art_thumb)
+        except Exception:
+            pass
+        _ryu_xbmc.log(f'[RyuStream][DBG] popup art thumb={self.art_thumb!r} poster={self.art_poster!r} fanart={self.art_fanart!r}', _ryu_xbmc.LOGINFO)
+        for cid, img in ((3000, self.art_fanart or self.art_thumb), (3004, self.art_thumb or self.art_poster)):
+            if img:
+                try:
+                    ctrl = self.getControl(cid)
+                    if hasattr(ctrl, 'setImage'):
+                        ctrl.setImage(img)
+                        _ryu_xbmc.log(f'[RyuStream][DBG] popup setImage cid={cid} ok={img[:80]!r}', _ryu_xbmc.LOGINFO)
+                except Exception:
+                    pass
+        try:
+            _c3002 = self.getControl(3002)
+            _c3002.setLabel(self.msg_text)
+            _ryu_xbmc.log(f"[RyuStream][DBG] popup setLabel id=3002 lbl={self.msg_text!r}", _ryu_xbmc.LOGINFO)
+        except Exception as _e3002:
+            _ryu_xbmc.log(f"[RyuStream][DBG] popup setLabel ERR id=3002 err={_e3002!r}", _ryu_xbmc.LOGWARNING)
+        for _cid, _lbl in ((3001, self.yes_label), (3003, self.no_label)):
+            try:
+                _c = self.getControl(_cid)
+                _c.setLabel(_lbl)
+                _ryu_xbmc.log(f"[RyuStream][DBG] popup setLabel id={_cid} lbl={_lbl!r}", _ryu_xbmc.LOGINFO)
+            except Exception as _e:
+                _ryu_xbmc.log(f"[RyuStream][DBG] popup setLabel ERR id={_cid} err={_e!r}", _ryu_xbmc.LOGWARNING)
+        try:
+            self.getControl(3003).setLabel(self.no_label)
         except Exception:
             pass
         try:
@@ -7983,7 +8407,7 @@ class NextEpisodeCornerPopup(_ryu_xbmcgui.WindowXMLDialog):
             self.confirmed = False
             self.close()
 
-def ryu_show_next_ep_dialog(heading, line1):
+def ryu_show_next_ep_dialog(heading, line1, thumb='', poster='', fanart=''):
     addon_path = _ryu_xbmcaddon.Addon().getAddonInfo('path')
     text_out = (str(heading or '') + ' - ' + str(line1 or '')).strip(' -')
     try:
@@ -7992,10 +8416,13 @@ def ryu_show_next_ep_dialog(heading, line1):
         try:
             _ryu_xbmc.executebuiltin('Dialog.Close(seekbar,true)')
             _ryu_xbmc.executebuiltin('Dialog.Close(videoosd,true)')
-            _ryu_xbmc.executebuiltin('Action(18)')
         except Exception:
             pass
-        win = NextEpisodeCornerPopup('ryu_next_ep_popup.xml', addon_path, 'Default', '1080i', msg_text=text_out)
+        win = NextEpisodeCornerPopup(
+            'ryu_next_ep_popup.xml', addon_path, 'Default', '1080i',
+            msg_text=text_out, thumb=thumb, poster=poster, fanart=fanart,
+            yes_label='Play', no_label='Cancel'
+        )
         win.doModal()
         res = bool(win.confirmed) and bool(_ryu_xbmc.Player().isPlayingVideo())
         del win
@@ -8044,6 +8471,16 @@ class ResumeCornerPopup(_ryu_xbmcgui.WindowXMLDialog):
 
     def onInit(self):
         self._set_countdown_label(int(self.timeout_sec))
+        try:
+            _art = getattr(self, 'thumb', '') or getattr(self, 'poster', '') or getattr(self, 'fanart', '') or ''
+            if _art:
+                self.setProperty('thumb', _art)
+                try:
+                    self.getControl(3004).setImage(_art)
+                except Exception:
+                    pass
+        except Exception:
+            pass
         try:
             self.setFocusId(3001)
         except Exception:
@@ -8098,6 +8535,51 @@ def router():
         xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
     except Exception:
         pass
+    if action == 'play':
+        media_type = str(params.get('media_type', 'tv')).strip() or 'tv'
+        tmdb_id = str(params.get('tmdb_id', '')).strip()
+        title = str(params.get('title', 'TV Show')).strip()
+        try:
+            season = int(params.get('season', '1'))
+            episode = int(params.get('episode', '1'))
+        except ValueError:
+            season, episode = 1, 1
+        xbmc.log(f'[RyuStream] top-level play route mt={media_type} tid={tmdb_id} s={season} e={episode}', xbmc.LOGINFO)
+        if not tmdb_id:
+            return
+        try:
+            li = xbmcgui.ListItem(label=title)
+            li_type = 'episode' if media_type == 'tv' else media_type
+            li.setProperty('tmdb_id', tmdb_id)
+            li.setProperty('show_tmdb_id', tmdb_id)
+            li.setProperty('media_type', li_type)
+            li.setProperty('season_number', str(season))
+            li.setProperty('episode_number', str(episode))
+            li.setProperty('season', str(season))
+            li.setProperty('episode', str(episode))
+            li.setProperty('title', title)
+            try:
+                _art = {}
+                _detail = fetch_tmdb(f"{'tv' if media_type in ('tv', 'episode') else 'movie'}/{tmdb_id}") or {}
+                if _detail.get('poster_path'):
+                    _poster = f"https://image.tmdb.org/t/p/w500{_detail['poster_path']}"
+                    _art['poster'] = _poster
+                    _art['thumb'] = _poster
+                    li.setProperty('poster', _poster)
+                if _detail.get('backdrop_path'):
+                    _fanart = f"https://image.tmdb.org/t/p/original{_detail['backdrop_path']}"
+                    _art['fanart'] = _fanart
+                    li.setProperty('fanart', _fanart)
+                if _art:
+                    li.setArt(_art)
+            except Exception as _art_exc:
+                xbmc.log(f'[RyuStream] top-level play route art err={_art_exc!r}', xbmc.LOGWARNING)
+            win = RyuHomeWindow('ryu_home.xml', ADDON_PATH, 'Default', '1080i')
+            win.play_media_item(li, episode_override=(season, episode))
+            del win
+        except Exception as exc:
+            xbmc.log(f'[RyuStream] top-level play route err={exc!r}', xbmc.LOGERROR)
+        return
     if action == 'auth_alldebrid':
         authorize_service('alldebrid', 'AllDebrid', 'ad_apikey')
         return
@@ -8145,18 +8627,72 @@ def router():
             cur_playing = ""
         track_path = ADDON.getSetting("next_episode_track_path") or cur_playing or ""
         already_prompted = (ADDON.getSetting("next_episode_prompted_path") or "").strip().lower()
+        prompted_ep = (ADDON.getSetting("next_episode_prompted_ep") or "").strip()
         cur_low = (cur_playing or track_path or "").strip().lower()
-        try:
-            last_ts = float(ADDON.getSetting("next_episode_last_prompt_ts") or "0")
-        except Exception:
-            last_ts = 0.0
-        if cur_low and already_prompted == cur_low and (_ryu_time.time() - last_ts) < 20.0:
+        cur_ep_key = f"{tmdb_id}:{season}:{episode}"
+        if (cur_low and already_prompted == cur_low) or (cur_ep_key and prompted_ep == cur_ep_key):
             return
         if cur_low:
             ADDON.setSetting("next_episode_prompted_path", cur_low)
+        if cur_ep_key:
+            ADDON.setSetting("next_episode_prompted_ep", cur_ep_key)
         ADDON.setSetting("next_episode_last_prompt_ts", str(_ryu_time.time()))
         next_season, next_episode = RyuHomeWindow.get_next_episode(None, tmdb_id, season, episode)
-        confirmed = ryu_show_next_ep_dialog(f"Next Episode: S{next_season:02d}E{next_episode:02d}", f"{title} - Play next episode?")
+        _thumb = _poster = _fanart = ''
+        _resolved_title = (title or 'TV Show').strip()
+        _tid_chk = str(tmdb_id or '').strip()
+        _track_tid = (ADDON.getSetting("next_episode_track_tmdb_id") or "").strip()
+        if _tid_chk and _track_tid and _track_tid != _tid_chk:
+            ADDON.setSetting("next_episode_track_tmdb_id", _tid_chk)
+            ADDON.setSetting("next_episode_track_season", str(season))
+            ADDON.setSetting("next_episode_track_episode", str(episode))
+            ADDON.setSetting("next_episode_track_title", (title or "TV Show").strip())
+        _prev_pend_tid = (ADDON.getSetting("next_episode_pending_tmdb_id") or "").strip()
+        if _prev_pend_tid and _tid_chk and _prev_pend_tid != _tid_chk:
+            ADDON.setSetting("next_episode_pending", "false")
+            ADDON.setSetting("next_episode_pending_tmdb_id", "")
+            ADDON.setSetting("next_episode_pending_title", "")
+            ADDON.setSetting("next_episode_pending_season", "")
+            ADDON.setSetting("next_episode_pending_episode", "")
+            ADDON.setSetting("next_episode_pending_source", "")
+        try:
+            _tid = _tid_chk
+            if _tid:
+                if 'fetch_tmdb_detail' in globals():
+                    _show_info = fetch_tmdb_detail('tv', _tid) or {}
+                    _tmdb_name = (_show_info.get('name') or _show_info.get('original_name') or '').strip()
+                    if _tmdb_name:
+                        _resolved_title = _tmdb_name
+                    _p = _show_info.get('poster_path') or ''
+                    _b = _show_info.get('backdrop_path') or ''
+                    if _p:
+                        _poster = _p if str(_p).startswith('http') else f'https://image.tmdb.org/t/p/w500{_p}'
+                    if _b:
+                        _fanart = _b if str(_b).startswith('http') else f'https://image.tmdb.org/t/p/w1280{_b}'
+                _ep_title = ''
+                _ep_air = ''
+                if 'fetch_tmdb_season' in globals():
+                    _season_info = fetch_tmdb_season(_tid, int(next_season)) or {}
+                    _eps = _season_info.get('episodes') or []
+                    for _ep in _eps:
+                        if int(_ep.get('episode_number') or -1) == int(next_episode):
+                            _ep_title = str(_ep.get('name') or '').strip()
+                            _ep_air = str(_ep.get('air_date') or '').strip()[:10]
+                            _still = _ep.get('still_path') or ''
+                            if _still:
+                                _thumb = _still if str(_still).startswith('http') else f'https://image.tmdb.org/t/p/w780{_still}'
+                            break
+        except Exception as _art_e:
+            xbmc.log(f'[RyuStream] next_ep art err={_art_e!r}', xbmc.LOGWARNING)
+        _ep_meta = f'S{next_season:02d}E{next_episode:02d}'
+        if _ep_title:
+            _ep_meta += f' - {_ep_title}'
+        xbmc.log(f'[RyuStream] ask_next_ep tid={tmdb_id} s={season} e={episode} -> {_ep_meta!r} show={_resolved_title!r} (raw={title!r})', xbmc.LOGINFO)
+        confirmed = ryu_show_next_ep_dialog(
+            f'Next Episode: S{next_season:02d}E{next_episode:02d}',
+            f'{_resolved_title} | {_ep_meta}',
+            thumb=_thumb or _poster, poster=_poster or _thumb, fanart=_fanart or _thumb
+        )
         if not confirmed:
             ADDON.setSetting("next_episode_pending", "false")
             ADDON.setSetting("next_episode_pending_tmdb_id", "")
@@ -8169,49 +8705,198 @@ def router():
         prev_source = track_path or cur_playing or ""
         ADDON.setSetting("next_episode_pending", "true")
         ADDON.setSetting("next_episode_pending_tmdb_id", str(tmdb_id))
-        ADDON.setSetting("next_episode_pending_title", str(title))
+        ADDON.setSetting("next_episode_pending_title", str(_resolved_title))
         ADDON.setSetting("next_episode_pending_season", str(next_season))
         ADDON.setSetting("next_episode_pending_episode", str(next_episode))
         ADDON.setSetting("next_episode_pending_source", str(prev_source))
-        ADDON.setSetting("next_episode_track_season", str(next_season))
-        ADDON.setSetting("next_episode_track_episode", str(next_episode))
         return
 
     win = RyuHomeWindow('ryu_home.xml', ADDON_PATH, 'Default', '1080i')
     win.doModal()
     del win
+# === RYU_UNIVERSAL_LANG_MAP ===
+_RYU_LANG_GROUPS = (
+    ('th', ('th', 'tha', 'thai')),
+    ('en', ('en', 'eng', 'english')),
+    ('ja', ('ja', 'jpn', 'japanese')),
+    ('ko', ('ko', 'kor', 'korean')),
+    ('zh', ('zh', 'zho', 'chi', 'zht', 'zhs', 'chs', 'cht', 'chinese', 'mandarin', 'cantonese', 'yue')),
+    ('ru', ('ru', 'rus', 'russian')),
+    ('ar', ('ar', 'ara', 'arabic')),
+    ('es', ('es', 'spa', 'spanish')),
+    ('fr', ('fr', 'fra', 'fre', 'french')),
+    ('de', ('de', 'deu', 'ger', 'german')),
+    ('pt', ('pt', 'por', 'portuguese', 'pb', 'pob')),
+    ('it', ('it', 'ita', 'italian')),
+    ('nl', ('nl', 'nld', 'dut', 'dutch')),
+    ('sv', ('sv', 'swe', 'swedish')),
+    ('no', ('no', 'nob', 'nno', 'nor', 'norwegian')),
+    ('da', ('da', 'dan', 'danish')),
+    ('fi', ('fi', 'fin', 'finnish')),
+    ('pl', ('pl', 'pol', 'polish')),
+    ('cs', ('cs', 'ces', 'cze', 'czech')),
+    ('hu', ('hu', 'hun', 'hungarian')),
+    ('ro', ('ro', 'ron', 'rum', 'romanian')),
+    ('el', ('el', 'ell', 'gre', 'greek')),
+    ('he', ('he', 'heb', 'hebrew')),
+    ('hi', ('hi', 'hin', 'hindi')),
+    ('bn', ('bn', 'ben', 'bengali')),
+    ('ta', ('ta', 'tam', 'tamil')),
+    ('te', ('te', 'tel', 'telugu')),
+    ('ml', ('ml', 'mal', 'malayalam')),
+    ('mr', ('mr', 'mar', 'marathi')),
+    ('ur', ('ur', 'urd', 'urdu')),
+    ('fa', ('fa', 'fas', 'per', 'persian', 'farsi')),
+    ('tr', ('tr', 'tur', 'turkish')),
+    ('uk', ('uk', 'ukr', 'ukrainian')),
+    ('bg', ('bg', 'bul', 'bulgarian')),
+    ('hr', ('hr', 'hrv', 'croatian')),
+    ('sr', ('sr', 'srp', 'serbian')),
+    ('sk', ('sk', 'slk', 'slo', 'slovak')),
+    ('sl', ('sl', 'slv', 'slovenian')),
+    ('et', ('et', 'est', 'estonian')),
+    ('lv', ('lv', 'lav', 'latvian')),
+    ('lt', ('lt', 'lit', 'lithuanian')),
+    ('id', ('id', 'ind', 'indonesian')),
+    ('ms', ('ms', 'msa', 'may', 'malay')),
+    ('vi', ('vi', 'vie', 'vietnamese')),
+    ('tl', ('tl', 'tgl', 'fil', 'tagalog', 'filipino')),
+    ('km', ('km', 'khm', 'khmer')),
+    ('lo', ('lo', 'lao', 'laotian')),
+    ('my', ('my', 'mya', 'bur', 'burmese')),
+    ('ka', ('ka', 'kat', 'geo', 'georgian')),
+    ('hy', ('hy', 'hye', 'arm', 'armenian')),
+    ('az', ('az', 'aze', 'azerbaijani')),
+    ('kk', ('kk', 'kaz', 'kazakh')),
+    ('uz', ('uz', 'uzb', 'uzbek')),
+    ('sw', ('sw', 'swa', 'swahili')),
+    ('af', ('af', 'afr', 'afrikaans')),
+)
+
+_RYU_ALIAS_TO_CANON = {}
+_RYU_CANON_TO_ALIASES = {}
+for _canon, _grp in _RYU_LANG_GROUPS:
+    _all = tuple(dict.fromkeys((_canon,) + _grp))
+    _RYU_CANON_TO_ALIASES[_canon] = _all
+    for _tok in _all:
+        _RYU_ALIAS_TO_CANON[_tok] = _canon
+
+_RYU_NUMERIC_MODE_MAP = {
+    '0': 'off',
+    '1': 'th',
+    '2': 'en',
+    '3': 'th+en',
+    '4': 'ja',
+    '5': 'ko',
+    '6': 'zh',
+    '7': 'es',
+    '8': 'fr',
+    '9': 'de',
+    '10': 'pt',
+    '11': 'ru',
+    '12': 'ar',
+    '13': 'vi',
+    '14': 'id',
+    '15': 'ms',
+    '16': 'it',
+    '17': 'nl',
+    '18': 'tr',
+    '19': 'hi',
+    '20': 'uk',
+    '21': 'pl',
+    '22': 'sv',
+    '23': 'no',
+    '24': 'da',
+    '25': 'fi',
+}
+
+def _ryu_settings_enum_map(setting_id='submaker_lang'):
+    try:
+        addon_dir = ADDON.getAddonInfo('path')
+        xml_path = os.path.join(addon_dir, 'resources', 'settings.xml')
+        if not os.path.isfile(xml_path):
+            return {}
+        import xml.etree.ElementTree as ET
+        root = ET.parse(xml_path).getroot()
+        for elem in root.iter('setting'):
+            if elem.attrib.get('id') != setting_id:
+                continue
+            vals = elem.attrib.get('values', '')
+            if not vals:
+                continue
+            out = {}
+            for idx, part in enumerate(vals.split('|')):
+                low = part.strip().lower()
+                if not low:
+                    continue
+                for k, v in _RYU_ALIAS_TO_CANON.items():
+                    if low == k or low.startswith(k + ' ') or low.startswith(k + '(') or k in low:
+                        out[str(idx)] = v
+                        break
+            return out
+    except Exception:
+        return {}
+    return {}
+
+def _ryu_normalize_lang(val):
+    raw = str(val or '').strip().lower()
+    if not raw:
+        return 'th'
+    if raw in ('off', 'none', 'disabled', '0'):
+        return 'off'
+    if raw.isdigit():
+        dyn = _ryu_settings_enum_map('submaker_lang')
+        if raw in dyn:
+            return dyn[raw]
+        if raw in _RYU_NUMERIC_MODE_MAP:
+            return _RYU_NUMERIC_MODE_MAP[raw]
+    if '+' in raw:
+        parts = [_ryu_normalize_lang(x) for x in raw.split('+') if x.strip()]
+        return '+'.join(dict.fromkeys([p for p in parts if p]))
+    base = re.split(r'[-_@]', raw)[0]
+    return _RYU_ALIAS_TO_CANON.get(raw) or _RYU_ALIAS_TO_CANON.get(base) or base
+
+def _ryu_lang_aliases(val):
+    norm = _ryu_normalize_lang(val)
+    if norm == 'off':
+        return ()
+    out = []
+    for part in norm.split('+'):
+        grp = _RYU_CANON_TO_ALIASES.get(part)
+        if grp:
+            out.extend(grp)
+        elif part:
+            out.append(part)
+    return tuple(dict.fromkeys(out))
+
+
 def _ryu_filter_sub_paths(sub_paths, target_lang=None, fallback_eng=False):
     if not sub_paths:
         return []
-    lang = (target_lang or _ryu_target_sub_lang() or 'th').strip().lower()
-    alias_map = {
-        'th': ('th', 'tha', 'thai'),
-        'en': ('en', 'eng', 'english'),
-        'ja': ('ja', 'jpn', 'japanese'),
-        'ko': ('ko', 'kor', 'korean'),
-        'zh': ('zh', 'chi', 'zho', 'chinese'),
-        'pt': ('pt', 'por', 'portuguese'),
-    }
-    aliases = alias_map.get(lang, (lang,))
-    tokens = tuple(f'_{a}.' for a in aliases) + tuple(f'_{a}_' for a in aliases)
-    matched = [
-        x for x in sub_paths
-        if any(tok in os.path.basename(str(x)).lower() for tok in tokens)
-    ]
+    raw_lang = (target_lang or _ryu_target_sub_lang() or 'th')
+    norm_lang = _ryu_normalize_lang(raw_lang)
+    aliases = _ryu_lang_aliases(norm_lang)
+    cleaned = [str(x).strip() for x in sub_paths if x and str(x).strip()]
+    if not cleaned:
+        return []
+
+    def _matches_aliases(path_str, alias_tuple):
+        name = os.path.basename(path_str).lower()
+        return any(
+            re.search(rf'(?:^|[._\-]){re.escape(a)}(?:[._\-]|$)', name)
+            for a in alias_tuple if a
+        )
+
+    matched = [x for x in cleaned if aliases and _matches_aliases(x, aliases)]
     if matched:
         return matched
-    if fallback_eng and lang != 'en':
-        en_tokens = ('_en.', '_eng.', '_english.', '_en_', '_eng_', '_english_')
-        en_matched = [
-            x for x in sub_paths
-            if any(tok in os.path.basename(str(x)).lower() for tok in en_tokens)
-        ]
+    if fallback_eng and 'en' not in norm_lang.split('+'):
+        en_matched = [x for x in cleaned if _matches_aliases(x, _ryu_lang_aliases('en'))]
         if en_matched:
-            xbmc.log(f'[RyuStream] No subtitles matched target_lang={lang}; using English fallback ({len(en_matched)} file(s)).', xbmc.LOGINFO)
+            xbmc.log(f'[RyuStream] No subtitles matched target_lang={raw_lang} ({norm_lang}); using English fallback ({len(en_matched)} file(s)).', xbmc.LOGINFO)
             return en_matched
-    xbmc.log(f'[RyuStream] No subtitles matched target_lang={lang} (scanned {len(sub_paths)} file(s)); returning empty list.', xbmc.LOGINFO)
-    return []
-
+    xbmc.log(f'[RyuStream] No subtitles matched target_lang={raw_lang} ({norm_lang}); using raw fallback ({len(cleaned)} file(s)).', xbmc.LOGINFO)
+    return cleaned
 
 def _ryu_target_sub_lang():
     keys = (
@@ -8241,19 +8926,22 @@ def _ryu_prepare_subtitles(sub_paths, target_lang=None):
     if not sub_paths:
         return []
     lang = (target_lang or _ryu_target_sub_lang() or 'th').strip().lower()
-    aliases = {
-        'th': ('th', 'tha', 'thai'),
-        'en': ('en', 'eng', 'english'),
-    }.get(lang, (lang,))
+    aliases = _ryu_lang_aliases(lang)
     scored = []
     for idx, raw_path in enumerate(sub_paths):
         sp = str(raw_path or '').strip()
         if not sp:
             continue
         low_name = os.path.basename(sp).lower()
+        _ext_tokens = ('.srt', '.ass', '.ssa', '.vtt', '.sub')
         matched = any(
-            f'.{a}.' in low_name or low_name.endswith(f'.{a}.srt') or low_name.endswith(f'.{a}.ass') or low_name.endswith(f'.{a}.vtt')
-            for a in aliases
+            (
+                f'.{a}.' in low_name or f'_{a}.' in low_name or f'-{a}.' in low_name
+                or f'_{a}_' in low_name or f'-{a}-' in low_name
+                or any(low_name.endswith(f'{sep}{a}{ext}') for sep in ('.', '_', '-') for ext in _ext_tokens)
+                or any(f'{sep}{a}-' in low_name or f'{sep}{a}_' in low_name for sep in ('.', '_', '-'))
+            )
+            for a in aliases if a
         )
         out_path = sp
         if matched and os.path.isfile(sp):
@@ -8274,6 +8962,8 @@ def _ryu_prepare_subtitles(sub_paths, target_lang=None):
 
 if __name__ == '__main__':
     router()
+
+
 
 
 

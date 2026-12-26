@@ -1,5 +1,8 @@
 import os, sqlite3, time, urllib.parse
-import xbmc, xbmcaddon, xbmcgui, xbmcvfs
+import xbmc
+import xbmcaddon
+import threading
+_CONSUME_LOCK = threading.Lock()
 
 ADDON = xbmcaddon.Addon()
 PLUGIN_URL = 'plugin://plugin.video.ryustream/'
@@ -25,7 +28,7 @@ def _mark_local_watched(tmdb_id, media_type):
         conn.execute('INSERT OR REPLACE INTO watched_history (media_type, tmdb_id, watched_at) VALUES (?, ?, ?)', (media_type, str(tmdb_id), int(time.time())))
         conn.commit()
         conn.close()
-    except Exception:
+    except Exception as _exc:
         pass
 
 class RyuPlayerArtOverlay:
@@ -56,7 +59,7 @@ class RyuPlayerArtOverlay:
                 self._controls.append(c_l)
             self._visible = True
             self._hide_at = (time.time() + duration) if duration > 0 else 0.0
-        except Exception:
+        except Exception as _exc:
             pass
 
     def hide(self):
@@ -64,7 +67,7 @@ class RyuPlayerArtOverlay:
             for c in self._controls:
                 try:
                     self._win.removeControl(c)
-                except Exception:
+                except Exception as _exc:
                     pass
         self._controls = []
         self._win = None
@@ -79,6 +82,47 @@ class RyuPlayerArtOverlay:
                 self.hide()
 
 _RYU_OVERLAY = RyuPlayerArtOverlay()
+
+def _consume_pending_next_episode():
+    if not _CONSUME_LOCK.acquire(blocking=False):
+        return
+    try:
+        addon = xbmcaddon.Addon()
+        if (addon.getSetting('next_episode_pending') or '').strip().lower() != 'true':
+            return
+        tid = (addon.getSetting('next_episode_pending_tmdb_id') or '').strip()
+        title = (addon.getSetting('next_episode_pending_title') or 'TV Show').strip()
+        season = (addon.getSetting('next_episode_pending_season') or '').strip()
+        episode = (addon.getSetting('next_episode_pending_episode') or '').strip()
+        for k in (
+            'next_episode_pending',
+            'next_episode_pending_tmdb_id',
+            'next_episode_pending_title',
+            'next_episode_pending_season',
+            'next_episode_pending_episode',
+            'next_episode_pending_source',
+        ):
+            addon.setSetting(k, 'false' if k == 'next_episode_pending' else '')
+        if not (tid and season.isdigit() and episode.isdigit()):
+            xbmc.log(f'[RyuStream] next_ep consume skip invalid tid={tid!r} s={season!r} e={episode!r}', xbmc.LOGWARNING)
+            return
+        from urllib.parse import urlencode
+        q = urlencode({
+            'action': 'play',
+            'media_type': 'tv',
+            'tmdb_id': tid,
+            'title': title,
+            'season': season,
+            'episode': episode,
+        })
+        cmd = f'RunPlugin(plugin://plugin.video.ryustream/?{q})'
+        xbmc.log(f'[RyuStream] next_ep consume cmd={cmd}', xbmc.LOGINFO)
+        xbmc.sleep(600)
+        xbmc.executebuiltin(cmd)
+    except Exception as exc:
+        xbmc.log(f'[RyuStream] next_ep consume err={exc!r}', xbmc.LOGWARNING)
+    finally:
+        _CONSUME_LOCK.release()
 
 class RyuPlayer(xbmc.Player):
     def __init__(self):
@@ -95,7 +139,7 @@ class RyuPlayer(xbmc.Player):
             if self.tracked_path.lower().rstrip('/') != _setting('watched_track_path').lower().rstrip('/'):
                 self.tmdb_id = ''
                 self.media_type = ''
-        except Exception:
+        except Exception as _exc:
             pass
 
     def onAVStarted(self):
@@ -119,16 +163,18 @@ class RyuPlayer(xbmc.Player):
                 self.tmdb_id = ''
                 self.media_type = ''
                 self.tracked_path = ''
-        except Exception:
+        except Exception as _exc:
             pass
 
     def onPlayBackEnded(self):
         _RYU_OVERLAY.hide()
         self._save_if_completed(ended=True)
+        _consume_pending_next_episode()
 
     def onPlayBackStopped(self):
         _RYU_OVERLAY.hide()
         self._save_if_completed()
+        _consume_pending_next_episode()
 
 def _monitor_next_episode():
     monitor = xbmc.Monitor()
@@ -138,26 +184,34 @@ def _monitor_next_episode():
             _RYU_OVERLAY.tick()
             if _setting('scrape_next_episode_prompt') != 'false' and player.isPlayingVideo():
                 playing_path = player.getPlayingFile()
-                if playing_path and playing_path.lower() == _setting('next_episode_track_path').lower():
-                    tmdb_id = _setting('next_episode_track_tmdb_id')
-                    season = _setting('next_episode_track_season')
-                    episode = _setting('next_episode_track_episode')
+                _track_path = _setting('next_episode_track_path')
+                _track_tid  = _setting('next_episode_track_tmdb_id')
+                tmdb_id = ''
+                season = ''
+                episode = ''
+                if playing_path and _track_path and playing_path.lower() == _track_path.lower():
+                    tmdb_id = _track_tid or tmdb_id
+                    season = _setting('next_episode_track_season') or season
+                    episode = _setting('next_episode_track_episode') or episode
                     if tmdb_id and season.isdigit() and episode.isdigit():
                         try:
-                            choice = max(0, min(7, int(_setting('scrape_next_episode_minutes') or '3')))
+                            choice = max(0, min(2, int(_setting('scrape_next_episode_minutes') or '2')))
                         except ValueError:
-                            choice = 3
-                        minutes = (1, 2, 3, 5, 10, 15, 20, 30)[choice]
+                            choice = 2
+                        minutes = (1, 3, 5)[choice]
                         total = player.getTotalTime()
                         remaining = total - player.getTime()
-                        if total > 0 and 0 < remaining <= minutes * 60 and _setting('next_episode_prompted_path') != playing_path:
-                            ADDON.setSetting('next_episode_prompted_path', playing_path)
+                        xbmc.log(f"[RyuStream][DBG] total={total:.1f} rem={remaining:.1f} min={minutes} p_eq={playing_path.lower()==_setting('next_episode_track_path').lower()} ep={tmdb_id}:{season}:{episode} pr_ep={_setting('next_episode_prompted_ep')}", xbmc.LOGINFO)
+                        if total > 0 and 0 < remaining <= minutes * 60 and (_setting('next_episode_prompted_path') or '').lower() != playing_path.lower() and _setting('next_episode_prompted_ep') != f'{tmdb_id}:{season}:{episode}':
                             q = urllib.parse.urlencode({'action': 'ask_next_episode', 'tmdb_id': tmdb_id, 'season': season, 'episode': episode, 'title': _setting('next_episode_track_title') or 'TV Show'})
                             xbmc.executebuiltin(f'RunPlugin({PLUGIN_URL}?{q})')
-        except Exception:
+        except Exception as _exc:
             pass
         monitor.waitForAbort(0.5)
 
 if __name__ == '__main__':
     _launch_on_kodi_start()
     _monitor_next_episode()
+
+
+

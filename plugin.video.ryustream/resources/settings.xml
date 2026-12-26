@@ -1,4 +1,4 @@
-
+﻿
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <settings>
     <category label="1. Debrid Accounts &amp; Scrapers">
@@ -33,7 +33,7 @@
         <setting type="sep"/>
         <setting label="[COLOR cyan]TV Episode Scraper[/COLOR]" type="lsep"/>
         <setting id="scrape_next_episode_prompt" type="bool" label="Ask before the current episode ends" default="true"/>
-        <setting id="scrape_next_episode_minutes" type="enum" label="Ask this many minutes before the end" values="1 minute|2 minutes|3 minutes|5 minutes|10 minutes|15 minutes|20 minutes|30 minutes" default="3" enable="eq(-1,true)"/>
+        <setting id="scrape_next_episode_minutes" type="enum" label="Ask this many minutes before the end" values="1 minute|3 minutes|5 minutes" default="2" enable="eq(-1,true)"/>
         <setting id="next_episode_track_tmdb_id" type="text" default="" visible="false"/>
         <setting id="next_episode_track_season" type="text" default="" visible="false"/>
         <setting id="next_episode_track_episode" type="text" default="" visible="false"/>
